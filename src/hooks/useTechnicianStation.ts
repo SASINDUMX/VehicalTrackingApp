@@ -1,10 +1,9 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useMemo } from "react";
 import { useVehicles } from "../context/VehicleContext";
 import { usePermissions } from "./usePermissions";
-import { getRoleBay, getTechName } from "../constants/bays";
 import { BayZone, TaskType } from "../types/vehicle";
 import { matchesVehicleSearch } from "../utils/searchUtils";
-import { getTaskTypeForBay, getActiveStageNetSeconds, computeVehicleTimersMap, sortWorkshopVehicles } from "../utils/vehicleUtils";
+import { getTaskTypeForBay, sortWorkshopVehicles } from "../utils/vehicleUtils";
 
 export interface PendingTransfer {
   vehicleId: string;
@@ -15,7 +14,7 @@ export interface PendingTransfer {
 }
 
 export const useTechnicianStation = () => {
-  const { vehicles, activeTab, toggleTaskCompletion, transferVehicleZone, startStageWork, isLoading, searchQuery, showMyVehiclesOnly, setSelectedVehicle } = useVehicles();
+  const { vehicles, activeTab, toggleTaskCompletion, transferVehicleZone, startStageWork, isLoading, searchQuery, showMyVehiclesOnly, setSelectedVehicle, workshopMode } = useVehicles();
   const { canMarkTaskDone, canTransferVehicle: globalCanTransfer, canStartWork, canManageBay, currentRole, displayName } = usePermissions();
 
   const activeBay: BayZone = (activeTab === 'hoist' || activeTab === 'alignment') ? activeTab : 'workshop';
@@ -75,17 +74,21 @@ export const useTechnicianStation = () => {
 
   const bayVehicles = useMemo(() => {
     const list = vehicles.filter(v => {
-      const matchesBay = v.current_zone === activeBay && !v.is_finished;
-      return matchesBay && matchesVehicleSearch(v.vehicle_no, searchQuery);
+      if (v.current_zone !== activeBay || v.is_finished) return false;
+      const isRepairs = Boolean(v.has_additional_repairs);
+      if (workshopMode === 'general' && isRepairs) return false;
+      if (workshopMode === 'repairs' && !isRepairs) return false;
+      return matchesVehicleSearch(v.vehicle_no, searchQuery);
     });
-    return sortWorkshopVehicles(list);
-  }, [vehicles, activeBay, searchQuery]);
+    return sortWorkshopVehicles(list, undefined, workshopMode);
+  }, [vehicles, activeBay, searchQuery, workshopMode]);
 
   return {
     activeBay,
     techName,
     activeTaskType,
     bayVehicles,
+    workshopMode,
     elapsedTimes: {} as Record<string, string>,
     expandedCards,
     pendingTransfer,

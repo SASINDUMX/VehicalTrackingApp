@@ -5,7 +5,7 @@ import { matchesVehicleSearch } from "../utils/searchUtils";
 import { getSriLankaTodayString, getSriLankaDayStartISO } from "../utils/workshopHoursUtils";
 
 export const useAdvisorInspection = () => {
-  const { vehicles, finishVehicleJobSheet, setSelectedVehicle, searchQuery, showMyVehiclesOnly, isLoading } = useVehicles();
+  const { vehicles, finishVehicleJobSheet, setSelectedVehicle, searchQuery, showMyVehiclesOnly, isLoading, workshopMode } = useVehicles();
   const { canFinishJob } = usePermissions();
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
 
@@ -20,14 +20,17 @@ export const useAdvisorInspection = () => {
     return vehicles.filter(v => {
       const isReady = v.current_zone === "inspection" && !v.is_finished;
       if (!isReady) return false;
+      const isRepairs = Boolean(v.has_additional_repairs);
+      if (workshopMode === 'general' && isRepairs) return false;
+      if (workshopMode === 'repairs' && !isRepairs) return false;
       const d = new Date(v.intake_at || v.created_at);
-      // Auto-clear: previous-day inspection vehicles are automatically rolled over
-      if (!Number.isNaN(d.getTime()) && d < startOfToday) {
+      // Auto-clear: previous-day general service inspection vehicles are rolled over (repair vehicles stay multi-day)
+      if (!isRepairs && !Number.isNaN(d.getTime()) && d < startOfToday) {
         return false;
       }
       return matchesVehicleSearch(v.vehicle_no, searchQuery);
     });
-  }, [vehicles, searchQuery]);
+  }, [vehicles, searchQuery, workshopMode]);
 
   return {
     readyVehicles,
@@ -39,5 +42,6 @@ export const useAdvisorInspection = () => {
     finishVehicleJobSheet,
     setSelectedVehicle,
     isLoading,
+    workshopMode,
   };
 };

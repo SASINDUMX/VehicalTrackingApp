@@ -1,4 +1,4 @@
-import { Vehicle, VehicleTask, BayZone, TaskType } from "../types/vehicle";
+import { Vehicle, VehicleTask, BayZone, TaskType, WorkshopMode } from "../types/vehicle";
 import { getNetWorkingSeconds, getBreakOverlap, getCurrentActiveBreak } from "./workshopHoursUtils";
 
 export interface ProgressResult {
@@ -99,22 +99,71 @@ export const calculateTotalNetWorkingSec = (vehicle: Vehicle): number => {
   return getNetWorkingSeconds(vehicle.intake_at, end);
 };
 
-export const formatDurationString = (totalSec: number, showSeconds: boolean = false): string => {
-  const hours = Math.floor(totalSec / 3600);
-  const mins = Math.floor((totalSec % 3600) / 60);
-  const secs = totalSec % 60;
+export const formatDurationString = (
+  totalSec: number,
+  showSeconds: boolean = false,
+  compact: boolean = true
+): string => {
+  if (Number.isNaN(totalSec) || totalSec <= 0) return showSeconds ? '0m 00s' : '0m';
 
+  const MONTH_SEC = 30 * 86400; // 2,592,000s
+  const WEEK_SEC = 7 * 86400;    // 604,800s
+  const DAY_SEC = 86400;
+  const HOUR_SEC = 3600;
+  const MIN_SEC = 60;
+
+  const mo = Math.floor(totalSec / MONTH_SEC);
+  let rem = totalSec % MONTH_SEC;
+  const w = Math.floor(rem / WEEK_SEC);
+  rem = rem % WEEK_SEC;
+  const d = Math.floor(rem / DAY_SEC);
+  rem = rem % DAY_SEC;
+  const h = Math.floor(rem / HOUR_SEC);
+  rem = rem % HOUR_SEC;
+  const m = Math.floor(rem / MIN_SEC);
+  const s = rem % MIN_SEC;
+
+  const parts: { val: number; unit: string }[] = [];
+  if (mo > 0) parts.push({ val: mo, unit: 'mo' });
+  if (w > 0) parts.push({ val: w, unit: 'w' });
+  if (d > 0) parts.push({ val: d, unit: 'd' });
+  if (h > 0) parts.push({ val: h, unit: 'h' });
+  if (m > 0) parts.push({ val: m, unit: 'm' });
+
+  // When live seconds are requested (active bay cards & stage timers):
   if (showSeconds) {
-    if (hours > 0) {
-      return `${hours}h ${mins}m ${secs}s`;
+    // Multi-day repair stays: Top 2 units are sufficient and cleaner
+    if (mo > 0 || w > 0 || d > 0) {
+      if (parts.length >= 2) {
+        return `${parts[0].val}${parts[0].unit} ${parts[1].val}${parts[1].unit}`;
+      }
+      return `${parts[0].val}${parts[0].unit}`;
     }
-    return `${mins}m ${secs < 10 ? '0' : ''}${secs}s`;
+    // Intraday (under 24h): Precise ticking monospace format
+    const padS = s < 10 ? `0${s}` : `${s}`;
+    if (h > 0) {
+      const padM = m < 10 ? `0${m}` : `${m}`;
+      return `${h}h ${padM}m ${padS}s`;
+    }
+    return `${m}m ${padS}s`;
   }
 
-  if (hours > 0) {
-    return `${hours}h ${mins}m`;
+  // Compact display without seconds: Top 2 significant non-zero units (cards, badges, overview)
+  if (compact) {
+    if (parts.length >= 2) {
+      return `${parts[0].val}${parts[0].unit} ${parts[1].val}${parts[1].unit}`;
+    }
+    if (parts.length === 1) {
+      return `${parts[0].val}${parts[0].unit}`;
+    }
+    return '0m';
   }
-  return `${mins}m`;
+
+  // Full detailed display (for modal overview and audit timeline)
+  if (parts.length === 0) {
+    return '0m';
+  }
+  return parts.map(p => `${p.val}${p.unit}`).join(' ');
 };
 
 export const formatTotalTATString = (vehicle: Vehicle): string => {
@@ -193,8 +242,8 @@ export const computeVehicleModalTimers = (vehicle: Vehicle): VehicleModalTimers 
   }
 
   return {
-    totalElapsedStr: formatDurationString(netSec, true),
-    grossElapsedStr: formatDurationString(grossSec, true),
+    totalElapsedStr: formatDurationString(netSec, false, false),
+    grossElapsedStr: formatDurationString(grossSec, false, false),
     activeStageDuration: stageDuration,
     activeStageDurationRaw: stageDurationRaw,
   };
@@ -507,11 +556,13 @@ export const computeVehicleTimersMap = (vehicleList: Vehicle[]): Record<string, 
  * Standard workshop vehicle queue sort:
  * 1. Urgent priority vehicles first (is_urgent = true)
  * 2. Pinned vehicles second (isPinned = true)
- * 3. FIFO intake / entry timestamp order (earliest time first)
+ * 3. General mode: FIFO intake / entry timestamp order (earliest time first, most time spent to least)
+ *    Repairs mode: LIFO intake / entry timestamp order (latest time first, least time spent to most)
  */
 export const sortWorkshopVehicles = (
   vehicles: Vehicle[],
-  isPinnedFn?: (id: string) => boolean
+  isPinnedFn?: (id: string) => boolean,
+  mode: WorkshopMode = 'general'
 ): Vehicle[] => {
   return [...vehicles].sort((a, b) => {
     if (a.is_urgent && !b.is_urgent) return -1;
@@ -530,6 +581,12 @@ export const sortWorkshopVehicles = (
     const timeB = lastLogB?.entered_at ? new Date(lastLogB.entered_at).getTime() : new Date(b.intake_at).getTime();
     const safeA = Number.isNaN(timeA) ? 0 : timeA;
     const safeB = Number.isNaN(timeB) ? 0 : timeB;
+
+    if (mode === 'repairs') {
+      // In repair mode: least time spent to most time spent (newest / most recent entry first)
+      return safeB - safeA;
+    }
+    // In general mode: most time spent to least time spent (FIFO / oldest entry first)
     return safeA - safeB;
   });
 };

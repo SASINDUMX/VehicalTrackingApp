@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import { Vehicle, BayZone } from '../types/vehicle';
-import { getBreakOverlap, getNetWorkingSeconds, getSriLankaTodayString, getSriLankaDayStartISO, getSriLankaDayEndISO, getSriLankaDateString } from './workshopHoursUtils';
-import { getStageTiming, getTaskTypeForBay } from './vehicleUtils';
+import { getBreakOverlap, getSriLankaTodayString, getSriLankaDayStartISO, getSriLankaDayEndISO, getSriLankaDateString } from './workshopHoursUtils';
+import { getStageTiming, getTaskTypeForBay, formatDurationString } from './vehicleUtils';
 
 export interface BayKPI {
   zone: BayZone;
@@ -80,15 +80,7 @@ export type DateFilterPreset = 'today' | 'yesterday' | '7days' | 'month' | '3mon
 export type StatusFilterPreset = 'all' | 'completed' | 'in_progress';
 
 export const formatDuration = (totalSeconds: number): string => {
-  if (Number.isNaN(totalSeconds) || totalSeconds <= 0) return '0m 00s';
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-
-  if (hours > 0) {
-    return `${hours}h ${minutes < 10 ? '0' : ''}${minutes}m ${seconds < 10 ? '0' : ''}${seconds}s`;
-  }
-  return `${minutes}m ${seconds < 10 ? '0' : ''}${seconds}s`;
+  return formatDurationString(totalSeconds, false, false);
 };
 
 export const formatFirstInTime = (isoString?: string | null): string => {
@@ -517,7 +509,8 @@ export const getVehicleIdleAndActiveTotals = (v: Vehicle): { totalIdleSec: numbe
 export const exportServiceLogsToCSV = (
   vehicles: (Vehicle | ServerReportRecord)[],
   datePresetLabel: string = 'All Time',
-  kpis?: ReportKPIs
+  kpis?: ReportKPIs,
+  reportStream: 'general' | 'repairs' = 'general'
 ) => {
   const escapeCSV = (val: any): string => {
     if (val === null || val === undefined) return '""';
@@ -528,19 +521,26 @@ export const exportServiceLogsToCSV = (
   const now = new Date();
   const dateStr = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Colombo' }).replace(/-/g, ''); // YYYYMMDD
   const timeParts = now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Colombo', hour12: false }).replace(/:/g, ''); // HHMMSS
-  const batchRefId = `UML-RPT-${dateStr}-${timeParts}-V${vehicles.length}`;
+  const streamPrefix = reportStream === 'repairs' ? 'UML-REPAIRS' : 'UML-RPT';
+  const batchRefId = `${streamPrefix}-${dateStr}-${timeParts}-V${vehicles.length}`;
 
   const rows: string[] = [];
   // Title & Metadata
-  rows.push(`"UNITED MOTORS - VEHICLE SERVICE LOGS REPORT"`);
+  const reportTitle = reportStream === 'repairs'
+    ? 'UNITED MOTORS - MAJOR REPAIRS & SPARE PARTS HOLDING LOG'
+    : 'UNITED MOTORS - ONE-DAY SERVICE LOGS REPORT';
+  rows.push(`"${reportTitle}"`);
   rows.push(`"Batch Reference: ${batchRefId}"`);
+  rows.push(`"Stream: ${reportStream === 'repairs' ? 'Major Repairs & Spare Parts Holding' : 'Workshop'}"`);
   rows.push(`"Generated At: ${now.toLocaleString('en-US', { timeZone: 'Asia/Colombo' })}"`);
   rows.push(`"Applied Filters: ${datePresetLabel}"`);
   rows.push(`"Total Records: ${vehicles.length}"`);
-  if (kpis) {
+  if (kpis && reportStream === 'general') {
     const onHoldTxt = kpis.onHoldCount !== undefined ? `, ${kpis.onHoldCount} On Hold` : '';
     rows.push(`"Summary: ${kpis.completedCount ?? 0} Completed, ${kpis.inProgressCount ?? 0} In Progress, ${kpis.bookingCount ?? 0} Bookings${onHoldTxt}"`);
     rows.push(`"Bay Velocity - Workshop: Bay Gross Avg Stay Time ${formatDuration(kpis.workshopBay?.avgStageSec ?? 0)}, Bay Avg Active Time ${formatDuration(kpis.workshopBay?.avgActiveSec ?? 0)} (${kpis.workshopBay?.vehicleCount ?? 0} vehicles) | Alignment: Bay Gross Avg Stay Time ${formatDuration(kpis.alignmentBay?.avgStageSec ?? 0)}, Bay Avg Active Time ${formatDuration(kpis.alignmentBay?.avgActiveSec ?? 0)} (${kpis.alignmentBay?.vehicleCount ?? 0} vehicles) | Hoist: Bay Gross Avg Stay Time ${formatDuration(kpis.hoistBay?.avgStageSec ?? 0)}, Bay Avg Active Time ${formatDuration(kpis.hoistBay?.avgActiveSec ?? 0)} (${kpis.hoistBay?.vehicleCount ?? 0} vehicles)"`);
+  } else if (reportStream === 'repairs') {
+    rows.push(`"Summary: ${vehicles.length} Vehicle(s) in Major Repairs & Parts Holding"`);
   }
   rows.push(''); // Empty line
 
@@ -638,7 +638,6 @@ export const exportServiceLogsToCSV = (
     let totalActiveSec = 0;
     let totalIdleSec = 0;
     let breakSeconds = 0;
-    let wtFirstIn: string | null = null;
     let wtWaitSec = 0;
     let wsFirstIn: string | null = null;
     let wsIdle = 0, wsActive = 0, wsBreak = 0;
@@ -682,7 +681,6 @@ export const exportServiceLogsToCSV = (
         : Math.max(0, Math.floor(((rec.effective_completed_at ? new Date(rec.effective_completed_at).getTime() : Date.now()) - start.getTime()) / 1000));
       totalActiveSec = rec.total_active_sec;
       totalIdleSec = rec.total_idle_sec;
-      wtFirstIn = rec.waiting_first_in || null;
       wtWaitSec = rec.waiting_duration || 0;
       wsFirstIn = rec.workshop_first_in || null;
       wsIdle = rec.workshop_idle;
@@ -727,7 +725,6 @@ export const exportServiceLogsToCSV = (
       const workshopTiming = getStageTimingForZone(v, 'workshop');
       const alignmentTiming = getStageTimingForZone(v, 'alignment');
       const hoistTiming = getStageTimingForZone(v, 'hoist');
-      wtFirstIn = waitingTiming.firstIn;
       wtWaitSec = waitingTiming.totalSec;
       wsFirstIn = workshopTiming.firstIn;
       wsIdle = workshopTiming.idleSec;
@@ -861,14 +858,16 @@ export const REPORT_THEME_COLORS = {
 export const exportServiceLogsToPDF = (
   vehicles: (Vehicle | ServerReportRecord)[],
   kpis: ReportKPIs,
-  datePresetLabel: string = 'All Time'
+  datePresetLabel: string = 'All Time',
+  reportStream: 'general' | 'repairs' = 'general'
 ) => {
   if (Platform.OS !== 'web' || typeof window === 'undefined') return;
 
   const now = new Date();
   const dateStr = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Colombo' }).replace(/-/g, ''); // YYYYMMDD
   const timeParts = now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Colombo', hour12: false }).replace(/:/g, ''); // HHMMSS
-  const batchRefId = `UML-RPT-${dateStr}-${timeParts}-V${vehicles.length}`;
+  const streamPrefix = reportStream === 'repairs' ? 'UML-REPAIRS' : 'UML-RPT';
+  const batchRefId = `${streamPrefix}-${dateStr}-${timeParts}-V${vehicles.length}`;
 
   const tableRowsHtml = vehicles.map((v: any, i) => {
     const isServerRecord = 'total_idle_sec' in v && 'workshop_idle' in v;
@@ -885,7 +884,6 @@ export const exportServiceLogsToPDF = (
     let totalActiveSec = 0;
     let totalIdleSec = 0;
     let breakSeconds = 0;
-    let wtFirstIn: string | null = null;
     let wtWaitSec = 0;
     let wsFirstIn: string | null = null;
     let wsIdle = 0, wsActive = 0, wsBreak = 0;
@@ -952,7 +950,6 @@ export const exportServiceLogsToPDF = (
         : Math.max(0, Math.floor(((rec.effective_completed_at ? new Date(rec.effective_completed_at).getTime() : Date.now()) - start.getTime()) / 1000));
       totalActiveSec = rec.total_active_sec;
       totalIdleSec = rec.total_idle_sec;
-      wtFirstIn = rec.waiting_first_in || null;
       wtWaitSec = rec.waiting_duration || 0;
       wsFirstIn = rec.workshop_first_in || null;
       wsIdle = rec.workshop_idle;
@@ -995,7 +992,6 @@ export const exportServiceLogsToPDF = (
       const workshopTiming = getStageTimingForZone(v, 'workshop');
       const alignmentTiming = getStageTimingForZone(v, 'alignment');
       const hoistTiming = getStageTimingForZone(v, 'hoist');
-      wtFirstIn = waitingTiming.firstIn;
       wtWaitSec = waitingTiming.totalSec;
       wsFirstIn = workshopTiming.firstIn;
       wsIdle = workshopTiming.idleSec;
@@ -1238,16 +1234,18 @@ export const exportServiceLogsToPDF = (
         <div class="header">
           <div>
             <h1 class="brand-title">UNITED MOTORS LANKA PLC</h1>
-            <div class="brand-sub">Workshop Service & Telemetry Audit Log Report</div>
+            <div class="brand-sub">${reportStream === 'repairs' ? 'Major Repairs & Spare Parts Holding Report' : 'Workshop Service & Telemetry Audit Log Report'}</div>
           </div>
           <div class="meta-box">
             <div>Batch Ref: <span class="batch-badge">${batchRefId}</span></div>
+            <div style="margin-top: 3px;">Stream: <span class="meta-highlight">${reportStream === 'repairs' ? 'Major Repairs & Parts Holding' : 'Workshop'}</span></div>
             <div style="margin-top: 3px;">Report Filter: <span class="meta-highlight">${datePresetLabel}</span></div>
             <div>Generated: <span class="meta-highlight">${new Date().toLocaleString()}</span></div>
             <div>Total Vehicles: <span class="meta-highlight">${vehicles.length}</span></div>
           </div>
         </div>
 
+        ${reportStream === 'repairs' ? '' : `
         <div class="kpi-row">
           <div class="kpi-card">
             <div class="kpi-label" style="color: #0284c7;">Status & Bookings</div>
@@ -1311,6 +1309,7 @@ export const exportServiceLogsToPDF = (
             </div>
           </div>
         </div>
+        `}
 
         <table class="table-container">
           <thead style="display: table-header-group;">

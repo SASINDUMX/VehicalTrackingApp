@@ -1,13 +1,9 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { getNetWorkingSeconds, getCurrentActiveBreak } from "../utils/workshopHoursUtils";
+import { formatDurationString } from "../utils/vehicleUtils";
 
 export const formatDurationSec = (seconds: number): string => {
-  if (!seconds || seconds <= 0) return "0m 00s";
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  const s = seconds % 60;
-  const padS = s < 10 ? `0${s}` : `${s}`;
-  return h > 0 ? `${h}h ${m}m ${padS}s` : `${m}m ${padS}s`;
+  return formatDurationString(seconds, true, true);
 };
 
 // Module-level synchronized 1Hz clock pulse for all workshop cards
@@ -45,7 +41,7 @@ const subscribeToClock = (listener: ClockListener): (() => void) => {
 };
 
 export const useElapsedTimer = (startDateStr?: string | null): string => {
-  const computeCurrent = (now: Date = new Date()): string => {
+  const computeCurrent = useCallback((now: Date = new Date()): string => {
     if (!startDateStr) return "0m 00s";
     const netSec = getNetWorkingSeconds(startDateStr, now);
     const timeStr = formatDurationSec(netSec);
@@ -54,7 +50,7 @@ export const useElapsedTimer = (startDateStr?: string | null): string => {
       return `⏸ ${timeStr}`;
     }
     return timeStr;
-  };
+  }, [startDateStr]);
 
   const [elapsedStr, setElapsedStr] = useState<string>(() => computeCurrent());
 
@@ -72,7 +68,7 @@ export const useElapsedTimer = (startDateStr?: string | null): string => {
     });
 
     return unsubscribe;
-  }, [startDateStr]);
+  }, [startDateStr, computeCurrent]);
 
   return elapsedStr;
 };
@@ -83,7 +79,7 @@ export const useElapsedTimer = (startDateStr?: string | null): string => {
  * Disconnects immediately when vehicle is finished or in inspection (0 intervals).
  */
 export const useVehicleTimer = (vehicle?: import('../types/vehicle').Vehicle | null): string => {
-  const computeCurrent = (now: Date = new Date()): string => {
+  const computeCurrent = useCallback((now: Date = new Date()): string => {
     if (!vehicle) return '0m 00s';
     if (vehicle.is_finished) return 'COMPLETED';
     if (vehicle.current_zone === 'inspection') return 'READY';
@@ -125,7 +121,7 @@ export const useVehicleTimer = (vehicle?: import('../types/vehicle').Vehicle | n
       return `⏸ ${timeStr}`;
     }
     return timeStr;
-  };
+  }, [vehicle]);
 
   const [timerStr, setTimerStr] = useState<string>(() => computeCurrent());
 
@@ -141,7 +137,7 @@ export const useVehicleTimer = (vehicle?: import('../types/vehicle').Vehicle | n
     });
 
     return unsubscribe;
-  }, [vehicle]);
+  }, [vehicle, computeCurrent]);
 
   return timerStr;
 };

@@ -1,13 +1,12 @@
 import React, { useMemo, ReactNode } from 'react';
-import { Vehicle, UserRole, NavigationTab, BayZone, TaskType } from '../types/vehicle';
-import { DateFilterPreset } from '../utils/reportExportUtils';
-import { useUI, UrgentModalData } from './UIContext';
+import { useUI, UrgentModalData, WorkshopMode } from './UIContext';
 import { VehicleStateProvider, useVehicleState, VehicleStateContextType } from './VehicleStateContext';
 import { VehicleDispatchProvider, useVehicleDispatch, VehicleDispatchContextType } from './VehicleDispatchContext';
 
 // Export child context hooks and types for direct decoupled usage
 export { useVehicleState, VehicleStateContextType } from './VehicleStateContext';
 export { useVehicleDispatch, VehicleDispatchContextType } from './VehicleDispatchContext';
+export { WorkshopMode } from './UIContext';
 
 export interface VehicleContextType extends VehicleStateContextType, VehicleDispatchContextType {
   // UI / Modal States (Composed from UIContext for 100% Backward Compatibility)
@@ -25,6 +24,8 @@ export interface VehicleContextType extends VehicleStateContextType, VehicleDisp
   triggerReportsRefresh: () => void;
   searchQuery: string;
   setSearchQuery: (query: string) => void;
+  workshopMode: WorkshopMode;
+  setWorkshopMode: (mode: WorkshopMode) => void;
   showMyVehiclesOnly: boolean;
   setShowMyVehiclesOnly: (show: boolean) => void;
   urgentModalData: UrgentModalData | null;
@@ -84,6 +85,8 @@ export const useVehicles = (): VehicleContextType => {
       triggerReportsRefresh: ui.triggerReportsRefresh,
       searchQuery: ui.searchQuery,
       setSearchQuery: ui.setSearchQuery,
+      workshopMode: ui.workshopMode,
+      setWorkshopMode: ui.setWorkshopMode,
       showMyVehiclesOnly: ui.showMyVehiclesOnly,
       setShowMyVehiclesOnly: ui.setShowMyVehiclesOnly,
       urgentModalData: ui.urgentModalData,

@@ -1,12 +1,12 @@
 import { safeStorage } from '../lib/supabase';
 import { vehicleService } from './vehicleService';
-import { BayZone, TaskType, VehicleTask } from '../types/vehicle';
 
 export type OutboxMutationType =
   | 'START_STAGE_WORK'
   | 'TOGGLE_TASK'
   | 'TRANSFER_ZONE'
   | 'TOGGLE_PAUSE'
+  | 'TRANSFER_TO_REPAIRS'
   | 'UPDATE_PLATE'
   | 'UPDATE_JOB_ORDER'
   | 'FINISH_JOB';
@@ -85,7 +85,7 @@ class OutboxService {
     return this.queue.filter(m => m.status === 'pending' || m.status === 'syncing').length;
   }
 
-  public getQueue(): ReadonlyArray<OutboxMutation> {
+  public getQueue(): readonly OutboxMutation[] {
     return this.queue;
   }
 
@@ -213,6 +213,10 @@ class OutboxService {
 
       case 'TOGGLE_PAUSE':
         await vehicleService.togglePauseVehicle(payload.vehicleId, payload.isPaused, payload.reason);
+        break;
+
+      case 'TRANSFER_TO_REPAIRS':
+        await vehicleService.transferToRepairs(payload.vehicleId, payload.isRepairs, payload.reason);
         break;
 
       case 'UPDATE_PLATE':

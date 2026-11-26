@@ -25,6 +25,7 @@ export const AdvisorInspectionView: React.FC = React.memo(() => {
     finishVehicleJobSheet,
     setSelectedVehicle,
     isLoading,
+    workshopMode,
   } = useAdvisorInspection();
   const { colors, isDark } = useTheme();
   const { togglePin, isPinned } = usePinnedVehicles();
@@ -59,10 +60,10 @@ export const AdvisorInspectionView: React.FC = React.memo(() => {
     }
   };
 
-  // Memoized Sort: urgent first, then pinned, then FIFO; optionally filter to pinned only
+  // Memoized Sort: urgent first, then pinned, then FIFO (or LIFO in repairs); optionally filter to pinned only
   const sortedVehicles = useMemo(() => {
-    return sortWorkshopVehicles(readyVehicles, isPinned);
-  }, [readyVehicles, isPinned]);
+    return sortWorkshopVehicles(readyVehicles, isPinned, workshopMode);
+  }, [readyVehicles, isPinned, workshopMode]);
 
   const displayVehicles = useMemo(() => {
     return showMyVehiclesOnly ? sortedVehicles.filter(v => isPinned(v.id)) : sortedVehicles;
@@ -315,4 +316,6 @@ const styles = StyleSheet.create({
   confirmBodyText: { fontSize: 13, lineHeight: 20 },
   confirmBoldPlate: { fontWeight: '800' },
 });
+
+AdvisorInspectionView.displayName = 'AdvisorInspectionView';
 

@@ -47,6 +47,7 @@ export interface VehicleDispatchContextType {
   ) => Promise<void>;
   updateVehiclePlate: (vehicleId: string, newPlate: string) => Promise<boolean>;
   toggleVehiclePause: (vehicleId: string, isPaused: boolean, reason?: string) => Promise<boolean>;
+  transferToRepairs: (vehicleId: string, isRepairs: boolean, reason?: string) => Promise<boolean>;
   updateVehicleJobOrder: (
     vehicleId: string,
     updatedTaskTypes: TaskType[],
@@ -231,7 +232,8 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
         is_booking: isBooking,
         has_additional_repairs: hasAdditionalRepairs,
         intake_at: now,
-        status: 'active',
+        status: hasAdditionalRepairs ? 'on_hold' : 'active',
+        pause_reason: hasAdditionalRepairs ? 'major_repair' : null,
         is_urgent: isUrgent,
         urgent_note: isUrgent ? (urgentNote?.trim() || null) : null,
         created_at: now,
@@ -279,7 +281,8 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
             is_booking: isBooking,
             has_additional_repairs: hasAdditionalRepairs,
             intake_at: now,
-            status: 'active',
+            status: hasAdditionalRepairs ? 'on_hold' : 'active',
+            pause_reason: hasAdditionalRepairs ? 'major_repair' : null,
             is_urgent: isUrgent,
             urgent_note: isUrgent ? (urgentNote?.trim() || null) : null,
             branch_id: activeBranchId,
@@ -385,6 +388,45 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
     [activeBranchId, setVehicles, isMountedRef, vehiclesRef]
   );
 
+  // 3b. TRANSFER TO REPAIRS STREAM
+  const transferToRepairs = useCallback(
+    async (vehicleId: string, isRepairs: boolean, reason: string = 'major_repair'): Promise<boolean> => {
+      const prevVehicles = vehiclesRef.current;
+
+      setVehicles(prev =>
+        prev.map(v => {
+          if (v.id !== vehicleId) return v;
+          return {
+            ...v,
+            has_additional_repairs: isRepairs,
+            status: isRepairs ? 'on_hold' : 'active',
+            pause_reason: isRepairs ? reason : null,
+          };
+        })
+      );
+
+      try {
+        await vehicleService.transferToRepairs(vehicleId, isRepairs, reason);
+        try { hapticService.triggerSuccessHaptic(); } catch { /* ignore */ }
+        return true;
+      } catch (err: any) {
+        if (isNetworkOrOfflineError(err)) {
+          console.warn('[VehicleDispatchContext] Offline: Enqueued transferToRepairs to outbox');
+          outboxService.enqueue('TRANSFER_TO_REPAIRS', { vehicleId, isRepairs, reason }, activeBranchId);
+          try { hapticService.triggerSuccessHaptic(); } catch { /* ignore */ }
+          return true;
+        }
+        console.error('[VehicleDispatchContext] transferToRepairs error:', err);
+        if (isMountedRef.current) {
+          setVehicles(prevVehicles);
+          showError('Transfer Failed', err?.message || 'Could not update vehicle repair stream.');
+        }
+        return false;
+      }
+    },
+    [activeBranchId, setVehicles, isMountedRef, vehiclesRef]
+  );
+
   // 4. UPDATE JOB ORDER
   const updateVehicleJobOrder = useCallback(
     async (
@@ -447,7 +489,11 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
             ...(metadata?.assigned_advisor !== undefined ? { assigned_advisor: metadata.assigned_advisor ? metadata.assigned_advisor.trim() : null } : {}),
             ...(metadata?.vehicle_type !== undefined ? { vehicle_type: metadata.vehicle_type || null } : {}),
             ...(metadata?.is_booking !== undefined ? { is_booking: metadata.is_booking } : {}),
-            ...(metadata?.has_additional_repairs !== undefined ? { has_additional_repairs: metadata.has_additional_repairs } : {}),
+            ...(metadata?.has_additional_repairs !== undefined ? {
+              has_additional_repairs: metadata.has_additional_repairs,
+              status: metadata.has_additional_repairs ? 'on_hold' : (v.status === 'on_hold' ? 'active' : v.status),
+              pause_reason: metadata.has_additional_repairs ? (v.pause_reason || 'major_repair') : (v.pause_reason === 'major_repair' ? null : v.pause_reason),
+            } : {}),
             ...(urgencyData !== undefined ? {
               is_urgent: urgencyData.is_urgent,
               urgent_note: urgencyData.urgent_note,
@@ -894,6 +940,7 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
       addVehicle,
       updateVehiclePlate,
       toggleVehiclePause,
+      transferToRepairs,
       updateVehicleJobOrder,
       toggleTaskCompletion,
       transferVehicleZone,
@@ -912,6 +959,7 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
       addVehicle,
       updateVehiclePlate,
       toggleVehiclePause,
+      transferToRepairs,
       updateVehicleJobOrder,
       toggleTaskCompletion,
       transferVehicleZone,

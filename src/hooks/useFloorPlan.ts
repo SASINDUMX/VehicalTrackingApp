@@ -1,11 +1,11 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { useVehicles } from "../context/VehicleContext";
 import { usePermissions } from "./usePermissions";
 import { useTheme } from "../context/ThemeContext";
 import { BayZone } from "../types/vehicle";
 import { Wrench, Droplets, Navigation, CheckCircle, Clock } from "lucide-react-native";
 import { matchesVehicleSearch } from "../utils/searchUtils";
-import { getActiveStageNetSeconds, computeVehicleTimersMap, sortWorkshopVehicles } from "../utils/vehicleUtils";
+import { sortWorkshopVehicles } from "../utils/vehicleUtils";
 import { APP_TERMINOLOGY } from "../constants/terminology";
 
 export interface BayItem {
@@ -17,7 +17,7 @@ export interface BayItem {
 }
 
 export const useFloorPlan = () => {
-  const { vehicles, setSelectedVehicle, setIsAddModalOpen, isAddModalOpen, isLoading, searchQuery, showMyVehiclesOnly } = useVehicles();
+  const { vehicles, setSelectedVehicle, setIsAddModalOpen, isAddModalOpen, isLoading, searchQuery, showMyVehiclesOnly, workshopMode } = useVehicles();
   const { canAddVehicle } = usePermissions();
   const { colors } = useTheme();
 
@@ -37,6 +37,9 @@ export const useFloorPlan = () => {
 
     const filtered = vehicles.filter(v => {
       if (v.is_finished) return false;
+      const isRepairs = Boolean(v.has_additional_repairs);
+      if (workshopMode === 'general' && isRepairs) return false;
+      if (workshopMode === 'repairs' && !isRepairs) return false;
       if (!hasSearch) return true;
       const tech = (v.assigned_tech || '').toLowerCase();
       return matchesVehicleSearch(v.vehicle_no, searchQuery) || tech.includes(q);
@@ -44,28 +47,31 @@ export const useFloorPlan = () => {
 
     (['waiting', 'workshop', 'hoist', 'alignment', 'inspection'] as BayZone[]).forEach(z => {
       const bayList = filtered.filter(v => v.current_zone === z);
-      map.set(z, sortWorkshopVehicles(bayList));
+      map.set(z, sortWorkshopVehicles(bayList, undefined, workshopMode));
     });
 
     return map;
-  }, [vehicles, searchQuery]);
+  }, [vehicles, searchQuery, workshopMode]);
 
   const getVehiclesInZone = useCallback((zoneId: BayZone, isPinnedFn?: (id: string) => boolean) => {
     const list = vehiclesByZone.get(zoneId) || [];
     if (!isPinnedFn) return list;
-    return sortWorkshopVehicles(list, isPinnedFn);
-  }, [vehiclesByZone]);
+    return sortWorkshopVehicles(list, isPinnedFn, workshopMode);
+  }, [vehiclesByZone, workshopMode]);
 
   const isSearchActive = searchQuery.trim() !== "";
 
   const totalMatchingVehicles = useMemo(() => {
     return vehicles.filter(v => {
       if (v.is_finished) return false;
+      const isRepairs = Boolean(v.has_additional_repairs);
+      if (workshopMode === 'general' && isRepairs) return false;
+      if (workshopMode === 'repairs' && !isRepairs) return false;
       const tech = (v.assigned_tech || '').toLowerCase();
       const q = searchQuery.toLowerCase().trim();
       return matchesVehicleSearch(v.vehicle_no, searchQuery) || tech.includes(q);
     }).length;
-  }, [vehicles, searchQuery]);
+  }, [vehicles, searchQuery, workshopMode]);
 
   return {
     bays,
@@ -73,6 +79,7 @@ export const useFloorPlan = () => {
     isLoading,
     searchQuery,
     showMyVehiclesOnly,
+    workshopMode,
     isSearchActive,
     totalMatchingVehicles,
     canAddVehicle,

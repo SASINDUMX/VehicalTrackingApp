@@ -12,6 +12,7 @@ export const SegmentedTabs: React.FC = () => {
     vehicles,
     activeTab,
     setActiveTab,
+    workshopMode,
     isReportsModalOpen,
     activeReportsTab,
     setActiveReportsTab,
@@ -21,8 +22,14 @@ export const SegmentedTabs: React.FC = () => {
   const { colors, isDark } = useTheme();
 
   const waitingCount = useMemo(() => {
-    return vehicles.filter(v => v.current_zone === 'waiting' && !v.is_finished).length;
-  }, [vehicles]);
+    return vehicles.filter(v => {
+      if (v.is_finished || v.current_zone !== 'waiting') return false;
+      const isRepairs = Boolean(v.has_additional_repairs);
+      if (workshopMode === 'general' && isRepairs) return false;
+      if (workshopMode === 'repairs' && !isRepairs) return false;
+      return true;
+    }).length;
+  }, [vehicles, workshopMode]);
 
   const tabs = useMemo<
     {

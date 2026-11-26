@@ -45,15 +45,6 @@ export const VehicleCardHeader: React.FC<VehicleCardHeaderProps> = ({
 }) => {
   const { colors, isDark } = useTheme();
 
-  const hasBadges = Boolean(
-    vehicle.is_paused ||
-    vehicle.vehicle_type ||
-    vehicle.is_booking ||
-    vehicle.has_additional_repairs ||
-    vehicle.is_urgent ||
-    (vehicle.remarks && vehicle.remarks.trim().length > 0)
-  );
-
   return (
     <View style={[styles.wrapper, style]}>
       {/* Unified Single Header Row: Plate & Badges flowing on Left, Actions on Right */}
@@ -66,7 +57,7 @@ export const VehicleCardHeader: React.FC<VehicleCardHeaderProps> = ({
             <StatusPill variant="warning" label="⏸ ON HOLD" size={size === 'sm' ? 'sm' : 'md'} />
           )}
           {Boolean(vehicle.vehicle_type) && (
-            <StatusPill variant="neutral" label={String(vehicle.vehicle_type).toUpperCase()} size={size === 'sm' ? 'sm' : 'md'} />
+            <StatusPill variant="neutral" label={vehicle.vehicle_type === 'hybrid' ? 'HY' : String(vehicle.vehicle_type).toUpperCase()} size={size === 'sm' ? 'sm' : 'md'} />
           )}
           {vehicle.is_booking && (
             <StatusPill variant="neutral" label="📅 BOOKED" size={size === 'sm' ? 'sm' : 'md'} />

@@ -548,6 +548,7 @@ export const vehicleService = {
       has_additional_repairs?: boolean;
       intake_at: string;
       status: 'active' | 'finished' | 'incomplete' | 'on_hold';
+      pause_reason?: string | null;
       is_urgent: boolean;
       urgent_note: string | null;
       branch_id: string;
@@ -640,7 +641,7 @@ export const vehicleService = {
           is_paused: false,
           paused_at: null,
           paused_seconds: 0,
-          pause_reason: null,
+          pause_reason: vehicleData.pause_reason || null,
           effective_completed_at: null,
           gross_tat_seconds: 0,
           net_tat_seconds: 0,
@@ -670,6 +671,7 @@ export const vehicleService = {
         has_additional_repairs: Boolean(vehicleData.has_additional_repairs),
         intake_at: vehicleData.intake_at,
         status: vehicleData.status,
+        pause_reason: vehicleData.pause_reason || null,
         is_urgent: vehicleData.is_urgent,
         urgent_note: vehicleData.urgent_note,
         is_finished: false,
@@ -771,6 +773,13 @@ export const vehicleService = {
     }
     if (extraData?.has_additional_repairs !== undefined) {
       vehicleUpdatePayload.has_additional_repairs = extraData.has_additional_repairs;
+      if (extraData.has_additional_repairs) {
+        vehicleUpdatePayload.status = 'on_hold';
+        vehicleUpdatePayload.pause_reason = 'major_repair';
+      } else {
+        vehicleUpdatePayload.status = 'active';
+        vehicleUpdatePayload.pause_reason = null;
+      }
     }
 
     const { error: vErr } = await client
@@ -880,6 +889,31 @@ export const vehicleService = {
       })
       .eq('vehicle_id', vehicleId)
       .is('exited_at', null);
+  },
+
+  /**
+   * Transfers a vehicle between One-Day General Service and Major Repairs streams.
+   * Reliably sets has_additional_repairs, status, and pause_reason.
+   */
+  async transferToRepairs(
+    vehicleId: string,
+    isRepairs: boolean,
+    reason: string = 'major_repair'
+  ): Promise<void> {
+    const client = supabase;
+    if (!client || !isSupabaseConnected) return;
+    const now = new Date().toISOString();
+
+    const { error } = await client
+      .from('vehicles')
+      .update({
+        has_additional_repairs: isRepairs,
+        status: isRepairs ? 'on_hold' : 'active',
+        pause_reason: isRepairs ? reason : null,
+        updated_at: now,
+      })
+      .eq('id', vehicleId);
+    if (error) throw error;
   },
 
   /**
@@ -1055,12 +1089,12 @@ export const vehicleService = {
       if (insertErr) throw insertErr;
 
       // Update vehicle zone & effective_completed_at (State Invalidation Pattern)
+      // NOTE: Preserves has_additional_repairs and pause state across bay transfers
       const updatePayload: any = {
         current_zone: targetZone,
         effective_completed_at: targetZone === 'inspection' ? now : null,
         is_finished: targetZone === 'completed',
-        is_paused: false,
-        paused_at: null,
+        updated_at: now,
       };
 
       const { error: directErr } = await client

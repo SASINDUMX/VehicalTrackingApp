@@ -88,6 +88,7 @@ export const APP_TERMINOLOGY = {
     car: { id: 'car', name: 'CAR Section', shortName: 'CAR', badge: 'CAR' },
     suv: { id: 'suv', name: 'SUV Section', shortName: 'SUV', badge: 'SUV' },
     lcv: { id: 'lcv', name: 'LCV Section', shortName: 'LCV', badge: 'LCV' },
+    hybrid: { id: 'hybrid', name: 'HYBRID Section', shortName: 'HY', badge: 'HY' },
     hoist: { id: 'hoist', name: 'Hoist Section', shortName: 'Hoist', badge: 'Hoist' },
     alignment: { id: 'alignment', name: 'Alignment Section', shortName: 'Alignment', badge: 'Align' },
   },
@@ -154,7 +155,7 @@ export const APP_TERMINOLOGY = {
   tasks: {
     general_service: {
       type: 'general_service' as TaskType,
-      label: 'General Service',
+      label: 'Workshop',
       assignedRole: 'foreman' as UserRole,
       stationId: 'workshop' as BayZone,
     },

@@ -2,11 +2,11 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, TextInput, Platform } from 'react-native';
 import { useVehicles } from '../../context/VehicleContext';
 import { usePermissions } from '../../hooks/usePermissions';
-import { BayZone, TaskType, Vehicle, VehicleCategoryType } from '../../types/vehicle';
+import { TaskType, Vehicle, VehicleCategoryType } from '../../types/vehicle';
 import { 
-  Wrench, Navigation, Pencil, Save, 
-  Clock, CheckCircle2, Trash2, AlertTriangle,
-  PauseCircle, PlayCircle, CheckSquare, Square
+  Wrench, Pencil, Save, 
+  Clock, Trash2, AlertTriangle,
+  CheckSquare, Square, Zap
 } from 'lucide-react-native';
 
 import { isValidVehicleNo, formatVehicleNoInput } from '../../utils/vehicleNumberUtils';
@@ -30,11 +30,10 @@ export const VehicleDetailsModal: React.FC = () => {
     setSelectedVehicle, 
     updateVehicleJobOrder, 
     updateVehiclePlate,
-    toggleVehiclePause,
+    transferToRepairs,
     deleteVehicle, 
-    updateUrgency 
   } = useVehicles();
-  const { canRelocateVehicle, canAddVehicle, canDeleteVehicle, canEditRemarks, canSetUrgent, displayName } = usePermissions();
+  const { canAddVehicle, canDeleteVehicle, canEditRemarks, canSetUrgent, canTransferToRepairs } = usePermissions();
   const { colors, isDark } = useTheme();
 
   const [isEditing, setIsEditing] = useState<boolean>(false);
@@ -50,14 +49,13 @@ export const VehicleDetailsModal: React.FC = () => {
   const [hasAdditionalRepairs, setHasAdditionalRepairs] = useState<boolean>(() => Boolean(selectedVehicle?.has_additional_repairs));
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<boolean>(false);
-  const [showHoldConfirm, setShowHoldConfirm] = useState<boolean>(false);
+  const [showTransferRepairsConfirm, setShowTransferRepairsConfirm] = useState<boolean>(false);
 
   const initialTimers = useMemo(() => {
     if (!selectedVehicle) return { totalElapsedStr: '0m 00s', grossElapsedStr: '0m 00s', activeStageDuration: '0m 00s', activeStageDurationRaw: '0m 00s' };
     return calculateTimers(selectedVehicle);
-  }, [selectedVehicle?.id]);
+  }, [selectedVehicle]);
 
-  const [activeStageDuration, setActiveStageDuration] = useState<string>(initialTimers.activeStageDuration);
   const [activeStageDurationRaw, setActiveStageDurationRaw] = useState<string>(initialTimers.activeStageDurationRaw);
   const [totalElapsedStr, setTotalElapsedStr] = useState<string>(initialTimers.totalElapsedStr);
   const [grossElapsedStr, setGrossElapsedStr] = useState<string>(initialTimers.grossElapsedStr);
@@ -82,25 +80,11 @@ export const VehicleDetailsModal: React.FC = () => {
       setLocalUrgentNote(selectedVehicle.urgent_note || '');
 
       const current = calculateTimers(selectedVehicle);
-      setActiveStageDuration(current.activeStageDuration);
       setActiveStageDurationRaw(current.activeStageDurationRaw);
       setTotalElapsedStr(current.totalElapsedStr);
       setGrossElapsedStr(current.grossElapsedStr);
     }
-  }, [selectedVehicle?.id]);
-
-  // Helper for Sri Lanka Standard Time (SLST) 12-hour AM/PM format
-  const formatSLSTime = (dateStr?: string | null) => {
-    if (!dateStr) return '--:--';
-    const d = new Date(dateStr);
-    if (Number.isNaN(d.getTime())) return '--:--';
-    return d.toLocaleTimeString('en-US', {
-      timeZone: 'Asia/Colombo',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    });
-  };
+  }, [selectedVehicle]);
 
   // Synchronous ref to prevent stale closures during background Realtime updates
   const selectedVehicleRef = useRef<Vehicle | null>(selectedVehicle);
@@ -118,7 +102,6 @@ export const VehicleDetailsModal: React.FC = () => {
       const timers = calculateTimers(current);
       setTotalElapsedStr(timers.totalElapsedStr);
       setGrossElapsedStr(timers.grossElapsedStr);
-      setActiveStageDuration(timers.activeStageDuration);
       setActiveStageDurationRaw(timers.activeStageDurationRaw);
     };
 
@@ -126,9 +109,6 @@ export const VehicleDetailsModal: React.FC = () => {
     const interval = setInterval(updateTimers, 1000);
     return () => clearInterval(interval);
   }, [selectedVehicle?.id]);
-
-  const currentZone = selectedVehicle?.current_zone;
-
 
   if (!selectedVehicle) return null;
 
@@ -146,18 +126,6 @@ export const VehicleDetailsModal: React.FC = () => {
     .map(t => t.task_type);
 
   const lockedTaskTypes = [...completedTaskTypes, ...startedTaskTypes];
-
-  const formatSpentTime = (sec?: number) => {
-    if (!sec || sec <= 0) return '0m 00s';
-    const h = Math.floor(sec / 3600);
-    const m = Math.floor((sec % 3600) / 60);
-    const s = sec % 60;
-    const padS = s < 10 ? `0${s}` : `${s}`;
-    if (h > 0) {
-      return `${h}h ${m}m ${padS}s`;
-    }
-    return `${m}m ${padS}s`;
-  };
 
   const toggleTask = (type: TaskType) => {
     if (lockedTaskTypes.includes(type)) return;
@@ -288,28 +256,28 @@ export const VehicleDetailsModal: React.FC = () => {
               </View>
 
               <View style={styles.footerRightButtons}>
-                {/* Hold / Pause for Major Repair Button */}
-                {!selectedVehicle.is_finished && (
+                {/* Transfer to Repairs / Return to One-Day Stream Button */}
+                {canTransferToRepairs && !selectedVehicle.is_finished && (
                   <TouchableOpacity
                     style={[
                       styles.deleteBtn,
                       {
-                        backgroundColor: selectedVehicle.is_paused ? colors.successDim : colors.warningDim,
-                        borderColor: selectedVehicle.is_paused ? colors.success : colors.warning,
+                        backgroundColor: selectedVehicle.has_additional_repairs ? colors.primaryDim : colors.warningDim,
+                        borderColor: selectedVehicle.has_additional_repairs ? colors.primary : colors.warning,
                       }
                     ]}
-                    onPress={() => setShowHoldConfirm(true)}
+                    onPress={() => setShowTransferRepairsConfirm(true)}
                     activeOpacity={0.7}
                   >
-                    {selectedVehicle.is_paused ? (
+                    {selectedVehicle.has_additional_repairs ? (
                       <>
-                        <PlayCircle size={14} color={colors.success} />
-                        <Text style={[styles.deleteBtnText, { color: colors.success }]}>Resume Work</Text>
+                        <Zap size={14} color={isDark ? colors.primaryLight : colors.primary} />
+                        <Text style={[styles.deleteBtnText, { color: isDark ? colors.primaryLight : colors.primary }]}>Return to Workshop</Text>
                       </>
                     ) : (
                       <>
-                        <PauseCircle size={14} color={colors.warning} />
-                        <Text style={[styles.deleteBtnText, { color: colors.warning }]}>Hold / Major Repair</Text>
+                        <Wrench size={14} color={colors.warning} />
+                        <Text style={[styles.deleteBtnText, { color: colors.warning }]}>Transfer to Repairs</Text>
                       </>
                     )}
                   </TouchableOpacity>
@@ -433,6 +401,7 @@ export const VehicleDetailsModal: React.FC = () => {
                       { type: 'suv' as const, label: 'SUV' },
                       { type: 'lcv' as const, label: 'LCV' },
                       { type: 'van' as const, label: 'VAN' },
+                      { type: 'hybrid' as const, label: 'HY' },
                     ].map(item => {
                       const isSelected = vehicleType === item.type;
                       return (
@@ -594,44 +563,46 @@ export const VehicleDetailsModal: React.FC = () => {
         onCancel={() => setShowDeleteConfirm(false)}
       />
 
-      {/* Hold / Major Repair Confirmation Dialog */}
+      {/* Transfer to Repairs / Return to One-Day Confirmation Dialog */}
       <ConfirmModal
-        visible={showHoldConfirm}
-        title={selectedVehicle.is_paused ? 'Resume Vehicle Work' : 'Hold / Pause for Major Repair'}
-        subtitle={selectedVehicle.is_paused ? 'Resume Operation' : 'Pause Operational Timers'}
-        confirmVariant={selectedVehicle.is_paused ? 'primary' : 'warning'}
-        icon={selectedVehicle.is_paused ? <PlayCircle size={20} color={colors.success} /> : <PauseCircle size={20} color={colors.warning} />}
+        visible={showTransferRepairsConfirm}
+        title={selectedVehicle.has_additional_repairs ? 'Return to One-Day Service' : 'Transfer to Major Repairs'}
+        subtitle={selectedVehicle.has_additional_repairs ? 'Return to Standard Workshop' : 'Isolate from Speed Benchmarks'}
+        confirmVariant={selectedVehicle.has_additional_repairs ? 'primary' : 'warning'}
+        icon={selectedVehicle.has_additional_repairs ? <Zap size={20} color={colors.primaryLight} /> : <Wrench size={20} color={colors.warning} />}
         description={
           <Text style={[styles.confirmBodyText, { color: colors.textSecondary }]}>
-            {selectedVehicle.is_paused ? (
+            {selectedVehicle.has_additional_repairs ? (
               <>
-                Resume work on vehicle{' '}
+                Return vehicle{' '}
                 <Text style={[styles.confirmBoldPlate, { color: colors.primaryLight }]}>
                   {selectedVehicle.vehicle_no}
                 </Text>
-                ?{'\n\n'}The floor timers will restart and the vehicle will return to active status.
+                {' '}to Workshop?{'\n\n'}
+                • The vehicle will move back to the standard workshop floor.{'\n'}
+                • It will be measured against standard bay turnaround times.
               </>
             ) : (
               <>
-                Put vehicle{' '}
+                Transfer vehicle{' '}
                 <Text style={[styles.confirmBoldPlate, { color: colors.warningLight }]}>
                   {selectedVehicle.vehicle_no}
                 </Text>
-                {' '}on hold for major repairs / spare parts?{'\n\n'}
-                • Floor timers will freeze.{'\n'}
-                • The vehicle will be strictly protected from midnight auto-deletion.{'\n'}
-                • Hold time is excluded from benchmark average turnaround metrics.
+                {' '}to Major Repairs?{'\n\n'}
+                • The vehicle will move to the Repairs stream and remain in its current bay.{'\n'}
+                • Floor turnaround benchmarks and one-day KPIs will strictly exclude this vehicle.{'\n'}
+                • Protected from midnight auto-deletion across multi-day stays.
               </>
             )}
           </Text>
         }
-        confirmLabel={selectedVehicle.is_paused ? 'Resume Work' : 'Place On Hold'}
+        confirmLabel={selectedVehicle.has_additional_repairs ? 'Return to Workshop' : 'Transfer to Repairs'}
         onConfirm={async () => {
-          setShowHoldConfirm(false);
-          const nextPaused = !selectedVehicle.is_paused;
-          await toggleVehiclePause(selectedVehicle.id, nextPaused, nextPaused ? 'major_repair' : undefined);
+          setShowTransferRepairsConfirm(false);
+          const nextIsRepairs = !selectedVehicle.has_additional_repairs;
+          await transferToRepairs(selectedVehicle.id, nextIsRepairs, nextIsRepairs ? 'major_repair' : undefined);
         }}
-        onCancel={() => setShowHoldConfirm(false)}
+        onCancel={() => setShowTransferRepairsConfirm(false)}
       />
     </>
   );

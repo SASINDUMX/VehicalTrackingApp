@@ -48,10 +48,17 @@ export const ServiceReportsModal: React.FC = () => {
     isCalculationInfoOpen,
     setIsCalculationInfoOpen,
     reportsRefreshTrigger,
+    workshopMode,
   } = useVehicles();
   const { activeBranchId } = useAuth();
   const { colors, isDark } = useTheme();
   const { canViewAuditLogs } = usePermissions();
+
+  const [reportStream, setReportStream] = useState<'general' | 'repairs'>(() => workshopMode || 'general');
+
+  useEffect(() => {
+    setReportStream(workshopMode || 'general');
+  }, [workshopMode]);
 
   const [datePreset, setDatePreset] = useState<DateFilterPreset>('today');
   const [statusPreset, setStatusPreset] = useState<StatusFilterPreset>('all');
@@ -205,6 +212,15 @@ export const ServiceReportsModal: React.FC = () => {
     return filterVehiclesForReport(reportVehicles, datePreset, statusPreset, customRange);
   }, [serverRecords, reportVehicles, statusPreset, datePreset, customDate, customEndDate]);
 
+  const streamFilteredVehicles = useMemo(() => {
+    return filteredVehicles.filter(v => {
+      const isRepairs = Boolean(v.has_additional_repairs);
+      if (reportStream === 'general' && isRepairs) return false;
+      if (reportStream === 'repairs' && !isRepairs) return false;
+      return true;
+    });
+  }, [filteredVehicles, reportStream]);
+
   // Server KPIs are authoritative: computed directly in PostgreSQL.
   // Falls back to client calculation only if offline or RPC is unavailable,
   // but NEVER while a server query is in-flight (avoids stale number flashing).
@@ -220,13 +236,13 @@ export const ServiceReportsModal: React.FC = () => {
     ) {
       return serverKPIs;
     }
-    return calculateReportKPIs(filteredVehicles as any);
-  }, [isLoadingReport, serverKPIs, filteredVehicles]);
+    return calculateReportKPIs(streamFilteredVehicles as any);
+  }, [isLoadingReport, serverKPIs, streamFilteredVehicles]);
 
   const effectiveExportKPIs = useMemo<ReportKPIs>(() => {
     if (kpis) return kpis;
-    return calculateReportKPIs(filteredVehicles as any);
-  }, [kpis, filteredVehicles]);
+    return calculateReportKPIs(streamFilteredVehicles as any);
+  }, [kpis, streamFilteredVehicles]);
 
   const dateRangeInfo = useMemo(() => {
     return getDatePresetRangeDescription(datePreset, customDate, customEndDate);
@@ -234,7 +250,7 @@ export const ServiceReportsModal: React.FC = () => {
 
   const isMultiDate = dateRangeInfo.isMultiDate;
   const activeStatusLabel = STATUS_PRESETS.find((s) => s.id === statusPreset)?.label || 'All Status';
-  const activeFilterLabel = `${dateRangeInfo.label} (${dateRangeInfo.rangeStr}) · ${activeStatusLabel}`;
+  const activeFilterLabel = `${dateRangeInfo.label} (${dateRangeInfo.rangeStr}) · ${activeStatusLabel} · ${reportStream === 'repairs' ? 'Major Repairs' : 'Workshop'}`;
 
   return (
     <View style={[styles.outerContainer, { backgroundColor: colors.background }]}>
@@ -247,8 +263,10 @@ export const ServiceReportsModal: React.FC = () => {
           <AuditTrailView />
         ) : (
           <>
-            {/* Filter Bar */}
+            {/* Filter Bar with Stream Selector */}
             <ReportsFilterBar
+              reportStream={reportStream}
+              onSelectReportStream={setReportStream}
               datePreset={datePreset}
               statusPreset={statusPreset}
               customDate={customDate}
@@ -262,14 +280,17 @@ export const ServiceReportsModal: React.FC = () => {
               onCustomEndDateChange={handleCustomEndDateChange}
             />
 
-            {/* Executive KPI Metric Cards with unified loading skeleton */}
-            <ReportsKPIGrid kpis={kpis} isLoading={isLoadingReport} />
+            {/* Executive KPI Metric Cards (Omitted in Repairs Mode for clean clutter-free reporting) */}
+            {reportStream === 'general' && (
+              <ReportsKPIGrid kpis={kpis} isLoading={isLoadingReport} />
+            )}
 
             {/* Table Preview */}
             <ReportsTableView
-              filteredVehicles={filteredVehicles}
+              filteredVehicles={streamFilteredVehicles}
               isLoadingReport={isLoadingReport}
               isMultiDate={isMultiDate}
+              reportStream={reportStream}
             />
           </>
         )}
@@ -308,7 +329,7 @@ export const ServiceReportsModal: React.FC = () => {
                 { backgroundColor: colors.success, opacity: isLoadingReport ? 0.6 : 1 },
               ]}
               disabled={isLoadingReport}
-              onPress={() => exportServiceLogsToCSV(filteredVehicles, activeFilterLabel, effectiveExportKPIs)}
+              onPress={() => exportServiceLogsToCSV(streamFilteredVehicles, activeFilterLabel, effectiveExportKPIs, reportStream)}
               activeOpacity={0.8}
             >
               <Download size={15} color="#ffffff" />
@@ -321,7 +342,7 @@ export const ServiceReportsModal: React.FC = () => {
                 { backgroundColor: colors.primary, opacity: isLoadingReport ? 0.6 : 1 },
               ]}
               disabled={isLoadingReport}
-              onPress={() => exportServiceLogsToPDF(filteredVehicles, effectiveExportKPIs, activeFilterLabel)}
+              onPress={() => exportServiceLogsToPDF(streamFilteredVehicles, effectiveExportKPIs, activeFilterLabel, reportStream)}
               activeOpacity={0.8}
             >
               <Printer size={15} color="#ffffff" />

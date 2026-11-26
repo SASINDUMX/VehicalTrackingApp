@@ -1,5 +1,8 @@
 import React, { createContext, useContext, useState, useCallback, ReactNode } from 'react';
 import { hapticService } from '../lib/haptics';
+import { safeStorage } from '../lib/supabase';
+
+export type WorkshopMode = 'general' | 'repairs';
 
 export interface VehicleNoteModalData {
   vehicleNo: string;
@@ -30,6 +33,10 @@ export interface UIContextType {
   searchQuery: string;
   setSearchQuery: (query: string) => void;
 
+  // Stream Mode: General vs Repairs
+  workshopMode: WorkshopMode;
+  setWorkshopMode: (mode: WorkshopMode) => void;
+
   // Filter: All vs My (Pinned) Vehicles
   showMyVehiclesOnly: boolean;
   setShowMyVehiclesOnly: (show: boolean) => void;
@@ -55,6 +62,26 @@ export const UIProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [isCalculationInfoOpen, setIsCalculationInfoOpen] = useState<boolean>(false);
   const [reportsRefreshTrigger, setReportsRefreshTrigger] = useState<number>(0);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [workshopMode, setWorkshopModeState] = useState<WorkshopMode>(() => {
+    try {
+      const saved = safeStorage.getItem('um_workshop_mode');
+      if (saved === 'repairs' || saved === 'general') return saved;
+    } catch {
+      /* ignore */
+    }
+    return 'general';
+  });
+
+  const setWorkshopMode = useCallback((mode: WorkshopMode) => {
+    try { hapticService.triggerLightHaptic(); } catch { /* ignore */ }
+    setWorkshopModeState(mode);
+    try {
+      safeStorage.setItem('um_workshop_mode', mode);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
   const [showMyVehiclesOnly, setShowMyVehiclesOnly] = useState<boolean>(false);
   const [vehicleNoteModalData, setVehicleNoteModalData] = useState<VehicleNoteModalData | null>(null);
 
@@ -96,6 +123,8 @@ export const UIProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
         triggerReportsRefresh,
         searchQuery,
         setSearchQuery,
+        workshopMode,
+        setWorkshopMode,
         showMyVehiclesOnly,
         setShowMyVehiclesOnly,
         vehicleNoteModalData,

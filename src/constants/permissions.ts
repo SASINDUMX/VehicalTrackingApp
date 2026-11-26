@@ -13,6 +13,7 @@ export type AppCapability =
   | 'set_urgent'               // Flag or unflag urgent priority
   | 'bookmark'                 // Pin / unpin vehicles
   | 'transfer_vehicle'         // Dispatch / transfer vehicles across bays
+  | 'transfer_to_repairs'      // Transfer vehicle between One-Day and Repairs streams
   | 'finish_job';              // Advisor final handover and delivery
 
 /**
@@ -26,7 +27,7 @@ export const ROLE_CAPABILITIES: Record<AppCapability, readonly UserRole[]> = {
   view_audit_logs: ['super_admin'] as const,
 
   // Vehicle Intake & Core Administration
-  add_vehicle: ['super_admin', 'service_executive', 'agm', 'job_controller'] as const,
+  add_vehicle: ['super_admin', 'service_executive', 'agm', 'job_controller', 'advisor'] as const,
   delete_vehicle: ['super_admin', 'service_executive', 'agm', 'job_controller'] as const,
   relocate_vehicle: ['super_admin', 'service_executive', 'agm', 'job_controller'] as const,
 
@@ -37,6 +38,7 @@ export const ROLE_CAPABILITIES: Record<AppCapability, readonly UserRole[]> = {
 
   // Station Labor Transfers & Handover
   transfer_vehicle: ['super_admin', 'service_executive', 'agm', 'job_controller', 'foreman'] as const,
+  transfer_to_repairs: ['super_admin', 'service_executive', 'agm', 'job_controller', 'workshop_manager', 'foreman'] as const,
   finish_job: ['super_admin', 'service_executive', 'agm', 'job_controller', 'advisor'] as const,
 };
 
