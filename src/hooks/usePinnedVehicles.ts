@@ -1,16 +1,13 @@
 import { useState, useCallback, useEffect } from 'react';
-import { Platform } from 'react-native';
+import { safeStorage } from '../lib/supabase';
 import { getSriLankaTodayString } from '../utils/workshopHoursUtils';
 
 const getPinKey = () => `um_pins_${getSriLankaTodayString()}`;
 
 const loadPins = (): Set<string> => {
   try {
-    if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
-      const raw = localStorage.getItem(getPinKey());
-      return raw ? new Set<string>(JSON.parse(raw)) : new Set<string>();
-    }
-    return new Set<string>();
+    const raw = safeStorage.getItem(getPinKey());
+    return raw ? new Set<string>(JSON.parse(raw)) : new Set<string>();
   } catch {
     return new Set<string>();
   }
@@ -23,9 +20,7 @@ const listeners = new Set<(pins: Set<string>) => void>();
 const broadcastPins = (pins: Set<string>) => {
   inMemoryPins = pins;
   try {
-    if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
-      localStorage.setItem(getPinKey(), JSON.stringify([...pins]));
-    }
+    safeStorage.setItem(getPinKey(), JSON.stringify([...pins]));
   } catch { /* ignore */ }
   listeners.forEach(listener => listener(new Set(pins)));
 };

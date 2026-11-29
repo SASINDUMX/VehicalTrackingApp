@@ -41,8 +41,11 @@ export interface UserProfileMenuProps {
   isReportsModalOpen: boolean;
   onToggleReports: () => void;
   outboxPendingCount: number;
+  outboxFailedCount?: number;
   isOutboxSyncing: boolean;
   onDrainOutbox: () => void;
+  onRetryFailedOutbox?: () => void;
+  onDiscardFailedOutbox?: () => void;
   onSignOut: () => void;
 }
 
@@ -79,8 +82,11 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
   isReportsModalOpen,
   onToggleReports,
   outboxPendingCount,
+  outboxFailedCount = 0,
   isOutboxSyncing,
   onDrainOutbox,
+  onRetryFailedOutbox,
+  onDiscardFailedOutbox,
   onSignOut,
 }) => {
   const { colors } = useTheme();
@@ -272,6 +278,35 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
           </TouchableOpacity>
         )}
 
+        {/* Failed Offline Actions Alert */}
+        {outboxFailedCount > 0 && (
+          <View style={[styles.failedOutboxBox, { backgroundColor: colors.dangerDim, borderColor: colors.dangerBorder }]}>
+            <Text style={[styles.failedOutboxTitle, { color: colors.dangerLight }]}>
+              {outboxFailedCount} offline action{outboxFailedCount > 1 ? 's' : ''} failed to sync
+            </Text>
+            <View style={styles.failedOutboxActions}>
+              {onRetryFailedOutbox && (
+                <TouchableOpacity
+                  style={[styles.failedOutboxBtn, { backgroundColor: colors.danger }]}
+                  onPress={onRetryFailedOutbox}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.failedOutboxRetryText}>Retry</Text>
+                </TouchableOpacity>
+              )}
+              {onDiscardFailedOutbox && (
+                <TouchableOpacity
+                  style={[styles.failedOutboxBtn, { borderColor: colors.dangerBorder, borderWidth: 1 }]}
+                  onPress={onDiscardFailedOutbox}
+                  activeOpacity={0.8}
+                >
+                  <Text style={[styles.failedOutboxDiscardText, { color: colors.dangerLight }]}>Discard</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          </View>
+        )}
+
         <View style={[styles.dropdownDivider, { backgroundColor: colors.borderGlass }]} />
 
         {/* Sign Out Option */}
@@ -409,5 +444,33 @@ const styles = StyleSheet.create({
   dropdownSignOutText: {
     fontSize: 12,
     fontWeight: '700',
+  },
+  failedOutboxBox: {
+    padding: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+    gap: 6,
+  },
+  failedOutboxTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  failedOutboxActions: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  failedOutboxBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  failedOutboxRetryText: {
+    color: '#ffffff',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  failedOutboxDiscardText: {
+    fontSize: 11,
+    fontWeight: '600',
   },
 });

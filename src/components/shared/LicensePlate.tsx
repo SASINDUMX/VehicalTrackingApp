@@ -18,6 +18,7 @@ export const LicensePlate: React.FC<LicensePlateProps> = React.memo(({ number, s
     </View>
   );
 });
+LicensePlate.displayName = 'LicensePlate';
 
 const styles = StyleSheet.create({
   plateContainer: {

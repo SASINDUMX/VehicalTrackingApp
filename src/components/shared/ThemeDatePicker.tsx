@@ -6,11 +6,10 @@ import {
   StyleSheet,
   Modal,
   Pressable,
-  Platform,
   ViewStyle,
   StyleProp,
 } from 'react-native';
-import { Calendar, ChevronLeft, ChevronRight, X, Check } from 'lucide-react-native';
+import { Calendar, ChevronLeft, ChevronRight } from 'lucide-react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { getSriLankaTodayString } from '../../utils/workshopHoursUtils';
 
@@ -298,15 +297,38 @@ export const ThemeDatePicker: React.FC<ThemeDatePickerProps> = ({
 
             {/* Quick Actions Footer */}
             <View style={[styles.calFooter, { borderTopColor: colors.borderGlass }]}>
-              <TouchableOpacity
-                style={[styles.todayActionBtn, { backgroundColor: colors.primaryDim }]}
-                onPress={() => {
-                  const todayStr = getSriLankaTodayString();
-                  handleSelectDate(todayStr);
-                }}
-              >
-                <Text style={[styles.todayActionText, { color: colors.primaryLight }]}>Select Today</Text>
-              </TouchableOpacity>
+              {(() => {
+                const todayStr = getSriLankaTodayString();
+                const isTodayOutOfBounds = Boolean((minDate && todayStr < minDate) || (maxDate && todayStr > maxDate));
+                return (
+                  <TouchableOpacity
+                    disabled={isTodayOutOfBounds}
+                    style={[
+                      styles.todayActionBtn,
+                      {
+                        backgroundColor: isTodayOutOfBounds
+                          ? (isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.04)')
+                          : colors.primaryDim,
+                        opacity: isTodayOutOfBounds ? 0.45 : 1,
+                      },
+                    ]}
+                    onPress={() => {
+                      if (!isTodayOutOfBounds) {
+                        handleSelectDate(todayStr);
+                      }
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.todayActionText,
+                        { color: isTodayOutOfBounds ? colors.textMuted : colors.primaryLight },
+                      ]}
+                    >
+                      Select Today
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })()}
 
               <TouchableOpacity
                 style={styles.closeBtn}

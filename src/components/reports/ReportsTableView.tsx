@@ -16,6 +16,7 @@ import {
   getVehicleEffectiveCompletion,
 } from '../../utils/reportExportUtils';
 import { getBreakOverlap } from '../../utils/workshopHoursUtils';
+import { getEffectiveTechnicianName } from '../../utils/vehicleUtils';
 import { APP_TERMINOLOGY } from '../../constants/terminology';
 
 export interface ReportsTableViewProps {
@@ -445,7 +446,7 @@ export const ReportsTableView: React.FC<ReportsTableViewProps> = ({
                     ]}
                     numberOfLines={1}
                   >
-                    {v.technician_name || (v.assigned_tech && v.assigned_tech !== 'Workshop' && v.assigned_tech !== 'Unassigned' ? v.assigned_tech : null) || '-'}
+                    {getEffectiveTechnicianName(v) || '-'}
                   </Text>
                   <View style={[styles.tdCell, styles.colStatus]}>
                     <StatusPill

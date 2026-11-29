@@ -1,27 +1,22 @@
 import { Platform } from 'react-native';
+import { safeStorage } from './supabase';
 
 class AudioChimeService {
   private isMuted: boolean = false;
   private ctx: any = null;
 
   constructor() {
-    if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
-      this.isMuted = localStorage.getItem('um_chime_muted') === 'true';
-    }
+    this.isMuted = safeStorage.getItem('um_chime_muted') === 'true';
   }
 
   public setMuted(muted: boolean) {
     this.isMuted = muted;
-    if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
-      localStorage.setItem('um_chime_muted', muted ? 'true' : 'false');
-    }
+    safeStorage.setItem('um_chime_muted', muted ? 'true' : 'false');
   }
 
   public getMuted(): boolean {
-    if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
-      return localStorage.getItem('um_chime_muted') === 'true';
-    }
-    return this.isMuted;
+    const stored = safeStorage.getItem('um_chime_muted');
+    return stored !== null ? stored === 'true' : this.isMuted;
   }
 
   public playChime() {

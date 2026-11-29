@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { getNetWorkingSeconds, getCurrentActiveBreak } from "../utils/workshopHoursUtils";
-import { formatDurationString } from "../utils/vehicleUtils";
+import { formatDurationString, computeVehicleModalTimers, VehicleModalTimers } from "../utils/vehicleUtils";
+import { Vehicle } from "../types/vehicle";
 
 export const formatDurationSec = (seconds: number): string => {
   return formatDurationString(seconds, true, true);
@@ -140,5 +141,43 @@ export const useVehicleTimer = (vehicle?: import('../types/vehicle').Vehicle | n
   }, [vehicle, computeCurrent]);
 
   return timerStr;
+};
+
+const EMPTY_MODAL_TIMERS: VehicleModalTimers = {
+  totalElapsedStr: '0m 00s',
+  grossElapsedStr: '0m 00s',
+  activeStageDuration: '0m 00s',
+  activeStageDurationRaw: '0m 00s',
+};
+
+/**
+ * Modal timer hook backed by the shared 1Hz clock (no duplicate per-modal interval).
+ * Automatically skips ticking when the modal is closed, editing, or the job is finished.
+ */
+export const useVehicleModalTimers = (
+  vehicle: Vehicle | null,
+  paused: boolean = false
+): VehicleModalTimers => {
+  const [timers, setTimers] = useState<VehicleModalTimers>(() =>
+    vehicle ? computeVehicleModalTimers(vehicle) : EMPTY_MODAL_TIMERS
+  );
+
+  useEffect(() => {
+    if (!vehicle) {
+      setTimers(EMPTY_MODAL_TIMERS);
+      return;
+    }
+    setTimers(computeVehicleModalTimers(vehicle));
+
+    if (paused || vehicle.is_finished) {
+      return;
+    }
+
+    return subscribeToClock(() => {
+      setTimers(computeVehicleModalTimers(vehicle));
+    });
+  }, [vehicle, paused]);
+
+  return timers;
 };
 

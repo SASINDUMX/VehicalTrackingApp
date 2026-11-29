@@ -773,12 +773,20 @@ export const vehicleService = {
     }
     if (extraData?.has_additional_repairs !== undefined) {
       vehicleUpdatePayload.has_additional_repairs = extraData.has_additional_repairs;
-      if (extraData.has_additional_repairs) {
-        vehicleUpdatePayload.status = 'on_hold';
-        vehicleUpdatePayload.pause_reason = 'major_repair';
-      } else {
-        vehicleUpdatePayload.status = 'active';
-        vehicleUpdatePayload.pause_reason = null;
+      const { data: existingStatusRow } = await client
+        .from('vehicles')
+        .select('is_finished, is_paused, pause_reason')
+        .eq('id', vehicleId)
+        .single();
+
+      if (!existingStatusRow?.is_finished && !existingStatusRow?.is_paused) {
+        if (extraData.has_additional_repairs) {
+          vehicleUpdatePayload.status = 'on_hold';
+          vehicleUpdatePayload.pause_reason = 'major_repair';
+        } else if (existingStatusRow?.pause_reason === 'major_repair' || !existingStatusRow?.pause_reason) {
+          vehicleUpdatePayload.status = 'active';
+          vehicleUpdatePayload.pause_reason = null;
+        }
       }
     }
 
@@ -844,51 +852,6 @@ export const vehicleService = {
       .update({ vehicle_no: cleanPlate, updated_at: new Date().toISOString() })
       .eq('id', vehicleId);
     if (error) throw error;
-  },
-
-  /**
-   * Toggles vehicle pause / hold state for major repair.
-   * Freezes active timer and accumulates paused_seconds.
-   */
-  async togglePauseVehicle(vehicleId: string, isPaused: boolean, reason: string = 'major_repair'): Promise<void> {
-    const client = supabase;
-    if (!client || !isSupabaseConnected) return;
-    const now = new Date().toISOString();
-
-    const { data: v } = await client
-      .from('vehicles')
-      .select('is_paused, paused_at, paused_seconds')
-      .eq('id', vehicleId)
-      .single();
-
-    let nextPausedSec = Number(v?.paused_seconds) || 0;
-    if (!isPaused && v?.is_paused && v?.paused_at) {
-      const elapsed = Math.max(0, Math.floor((new Date(now).getTime() - new Date(v.paused_at).getTime()) / 1000));
-      nextPausedSec += elapsed;
-    }
-
-    const { error: vErr } = await client
-      .from('vehicles')
-      .update({
-        is_paused: isPaused,
-        paused_at: isPaused ? now : null,
-        paused_seconds: nextPausedSec,
-        status: isPaused ? 'on_hold' : 'active',
-        pause_reason: isPaused ? reason : null,
-        updated_at: now,
-      })
-      .eq('id', vehicleId);
-    if (vErr) throw vErr;
-
-    // Update active stage log pause state
-    await client
-      .from('stage_logs')
-      .update({
-        is_paused: isPaused,
-        paused_at: isPaused ? now : null,
-      })
-      .eq('vehicle_id', vehicleId)
-      .is('exited_at', null);
   },
 
   /**
@@ -998,6 +961,7 @@ export const vehicleService = {
       p_vehicle_id: vehicleId,
       p_to_zone: targetZone,
       p_moved_by: movedBy || 'Staff',
+      p_occurred_at: now || null,
     });
 
     if (error) {
@@ -1018,13 +982,13 @@ export const vehicleService = {
 
         const { error: updateErr } = await client
           .from('stage_logs')
-          .update({ 
-            exited_at: now, 
-            work_completed_at: now,
-            duration_seconds: duration, 
+          .update({
+            exited_at: now,
+            ...(workStartedAt ? { work_completed_at: now } : {}),
+            duration_seconds: duration,
             idle_seconds: idle,
             active_seconds: active,
-            break_seconds: breakSeconds
+            break_seconds: breakSeconds,
           })
           .eq('id', activeLogId);
         if (updateErr) throw updateErr;
@@ -1051,13 +1015,13 @@ export const vehicleService = {
           const { breakSeconds } = getBreakOverlap(new Date(entered), new Date(now));
           const { error: updateActiveErr } = await client
             .from('stage_logs')
-            .update({ 
-              exited_at: now, 
-              work_completed_at: now,
-              duration_seconds: duration, 
+            .update({
+              exited_at: now,
+              ...(activeLog.work_started_at && !activeLog.work_completed_at ? { work_completed_at: now } : {}),
+              duration_seconds: duration,
               idle_seconds: idle,
               active_seconds: active,
-              break_seconds: breakSeconds
+              break_seconds: breakSeconds,
             })
             .eq('id', activeLog.id);
           if (updateActiveErr) throw updateActiveErr;
@@ -1090,10 +1054,13 @@ export const vehicleService = {
 
       // Update vehicle zone & effective_completed_at (State Invalidation Pattern)
       // NOTE: Preserves has_additional_repairs and pause state across bay transfers
-      const updatePayload: any = {
+      const updatePayload: Record<string, unknown> = {
         current_zone: targetZone,
         effective_completed_at: targetZone === 'inspection' ? now : null,
         is_finished: targetZone === 'completed',
+        ...(targetZone === 'completed'
+          ? { status: 'finished', is_paused: false, paused_at: null }
+          : {}),
         updated_at: now,
       };
 
@@ -1124,6 +1091,7 @@ export const vehicleService = {
       const { data: rpcRes, error: rpcErr } = await client.rpc('start_stage_work', {
         p_vehicle_id: vehicleId,
         p_tech_name: startedBy || null,
+        p_occurred_at: now || null,
       });
 
       if (!rpcErr && rpcRes && rpcRes.success) {
@@ -1192,6 +1160,7 @@ export const vehicleService = {
     const { error } = await client.rpc('finish_vehicle_job', {
       p_vehicle_id: vehicleId,
       p_advisor_name: advisorName,
+      p_occurred_at: now || null,
     });
 
     if (error) {
@@ -1243,7 +1212,7 @@ export const vehicleService = {
           status: 'finished',
           is_paused: false,
           paused_at: null,
-          remarks: `Completed by Service Advisor (${advisorName})`,
+          updated_at: now,
         })
         .eq('id', vehicleId);
       if (directErr) throw directErr;

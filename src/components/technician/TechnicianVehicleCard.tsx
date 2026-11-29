@@ -4,7 +4,7 @@ import { CheckSquare, Square, History, Lock } from 'lucide-react-native';
 import { VehicleCardHeader } from '../shared/VehicleCardHeader';
 import { CalloutBanner } from '../shared/CalloutBanner';
 import { VehicleProgressBar } from '../shared/VehicleProgressBar';
-import { calculateJobSheetProgress } from '../../utils/vehicleUtils';
+import { calculateJobSheetProgress, getEffectiveTechnicianName } from '../../utils/vehicleUtils';
 import { computeVehicleBayStatus } from '../../utils/bayLogicUtils';
 import { Vehicle, BayZone, TaskType } from '../../types/vehicle';
 import { ThemeColors } from '../../constants/theme';
@@ -180,11 +180,9 @@ export const TechnicianVehicleCard: React.FC<TechnicianVehicleCardProps> = React
 
           {/* Assigned Staff (Advisor & Mechanic) */}
           {(() => {
-            const effectiveTech = vehicle.technician_name && vehicle.technician_name.trim()
-              ? vehicle.technician_name
-              : (vehicle.assigned_tech && vehicle.assigned_tech !== 'Workshop' && vehicle.assigned_tech !== 'Unassigned' ? vehicle.assigned_tech : null);
+            const effectiveTech = getEffectiveTechnicianName(vehicle);
             const hasAdvisor = Boolean(vehicle.assigned_advisor && vehicle.assigned_advisor.trim());
-            const hasTech = Boolean(effectiveTech && effectiveTech.trim());
+            const hasTech = Boolean(effectiveTech);
 
             if (!hasAdvisor && !hasTech) return null;
 

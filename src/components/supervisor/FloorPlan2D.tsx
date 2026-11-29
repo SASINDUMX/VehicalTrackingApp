@@ -6,6 +6,7 @@ import { VehicleCardHeader } from '../shared/VehicleCardHeader';
 import { VehicleProgressBar } from '../shared/VehicleProgressBar';
 import { VehicleCardSkeleton } from '../shared/VehicleCardSkeleton';
 import { computeSpatialVehicleStatus } from '../../utils/bayLogicUtils';
+import { getEffectiveTechnicianName } from '../../utils/vehicleUtils';
 import { useFloorPlan } from '../../hooks/useFloorPlan';
 import { usePinnedVehicles } from '../../hooks/usePinnedVehicles';
 import { useTheme } from '../../context/ThemeContext';
@@ -31,11 +32,9 @@ const SpatialVehicleCard = React.memo<SpatialVehicleCardProps>(({
   const { isCurrentTaskDone, isStageIdle, progressPercent, completedCount, totalRequired } = computeSpatialVehicleStatus(vehicle);
   const isUrgent = Boolean(vehicle.is_urgent);
 
-  const effectiveTech = vehicle.technician_name && vehicle.technician_name.trim()
-    ? vehicle.technician_name
-    : (vehicle.assigned_tech && vehicle.assigned_tech !== 'Workshop' && vehicle.assigned_tech !== 'Unassigned' ? vehicle.assigned_tech : null);
+  const effectiveTech = getEffectiveTechnicianName(vehicle);
   const hasAdvisor = Boolean(vehicle.assigned_advisor && vehicle.assigned_advisor.trim());
-  const hasTech = Boolean(effectiveTech && effectiveTech.trim());
+  const hasTech = Boolean(effectiveTech);
 
   return (
     <TouchableOpacity
@@ -123,21 +122,12 @@ export const FloorPlan2D: React.FC = React.memo(() => {
     workshopMode,
     isSearchActive,
     totalMatchingVehicles,
+    totalVisiblePinned,
     setSelectedVehicle,
     getVehiclesInZone,
   } = useFloorPlan();
   const { colors, isDark } = useTheme();
   const { togglePin, isPinned } = usePinnedVehicles();
-
-  // Calculate total visible vehicles in bays for My Vehicles filter (Must be before conditional returns to satisfy React Rules of Hooks)
-  const totalVisibleBays = React.useMemo(() => {
-    if (!showMyVehiclesOnly) return 1; // Not filtering by pinned, no need to compute
-    return bays.reduce((acc, bay) => {
-      const rawVehicles = getVehiclesInZone(bay.id);
-      const bayVehicles = rawVehicles.filter(v => isPinned(v.id));
-      return acc + bayVehicles.length;
-    }, 0);
-  }, [bays, getVehiclesInZone, showMyVehiclesOnly, isPinned]);
 
   if (isSearchActive && totalMatchingVehicles === 0) {
     return (
@@ -149,7 +139,7 @@ export const FloorPlan2D: React.FC = React.memo(() => {
     );
   }
 
-  if (showMyVehiclesOnly && totalVisibleBays === 0) {
+  if (showMyVehiclesOnly && totalVisiblePinned === 0) {
     return (
       <EmptyStateCard
         icon={Bookmark}
@@ -178,8 +168,7 @@ export const FloorPlan2D: React.FC = React.memo(() => {
         <View style={styles.spatialGrid}>
           {bays.map((bay) => {
                 const IconComp = bay.icon;
-                const rawVehicles = getVehiclesInZone(bay.id, isPinned);
-                const bayVehicles = showMyVehiclesOnly ? rawVehicles.filter(v => isPinned(v.id)) : rawVehicles;
+                const bayVehicles = getVehiclesInZone(bay.id);
 
                 // If searching or filtering My Vehicles, hide bays that have 0 matching vehicles!
                 if ((searchQuery.trim() !== '' || showMyVehiclesOnly) && bayVehicles.length === 0) {

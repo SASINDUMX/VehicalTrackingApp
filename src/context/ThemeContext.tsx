@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect, ReactNode } from
 import { Platform, useColorScheme } from 'react-native';
 import { ThemeColors, DarkColors, LightColors } from '../constants/theme';
 import { useAuth } from './AuthContext';
-import { supabase } from '../lib/supabase';
+import { supabase, safeStorage } from '../lib/supabase';
 
 export type ThemeMode = 'system' | 'dark' | 'light';
 
@@ -37,22 +37,18 @@ export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     // 1. If profile from Supabase has a theme preference, honor it
     if (profileThemePref && (profileThemePref === 'light' || profileThemePref === 'dark' || profileThemePref === 'system')) {
       setThemeModeState(profileThemePref);
-      if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
-        const userKey = currentUserId ? `um_theme_mode_${currentUserId}` : 'um_theme_mode';
-        localStorage.setItem(userKey, profileThemePref);
-      }
+      const userKey = currentUserId ? `um_theme_mode_${currentUserId}` : 'um_theme_mode';
+      safeStorage.setItem(userKey, profileThemePref);
       return;
     }
 
-    // 2. Otherwise read from local storage
-    if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
-      const userKey = currentUserId ? `um_theme_mode_${currentUserId}` : 'um_theme_mode';
-      const saved = (localStorage.getItem(userKey) || localStorage.getItem('um_theme_mode')) as ThemeMode;
-      if (saved === 'light' || saved === 'dark' || saved === 'system') {
-        setThemeModeState(saved);
-      } else {
-        setThemeModeState('system');
-      }
+    // 2. Otherwise read from safe storage
+    const userKey = currentUserId ? `um_theme_mode_${currentUserId}` : 'um_theme_mode';
+    const saved = (safeStorage.getItem(userKey) || safeStorage.getItem('um_theme_mode')) as ThemeMode;
+    if (saved === 'light' || saved === 'dark' || saved === 'system') {
+      setThemeModeState(saved);
+    } else {
+      setThemeModeState('system');
     }
   }, [currentUserId, profileThemePref]);
 
@@ -60,10 +56,10 @@ export const ThemeProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     setThemeModeState(mode);
 
     // 1. Instant local persistence & HTML attribute update
-    if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
-      const userKey = currentUserId ? `um_theme_mode_${currentUserId}` : 'um_theme_mode';
-      localStorage.setItem(userKey, mode);
-      localStorage.setItem('um_theme_mode', mode); // global fallback
+    const userKey = currentUserId ? `um_theme_mode_${currentUserId}` : 'um_theme_mode';
+    safeStorage.setItem(userKey, mode);
+    safeStorage.setItem('um_theme_mode', mode); // global fallback
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
       const effectiveScheme = mode === 'system' ? (systemColorScheme === 'light' ? 'light' : 'dark') : mode;
       document.documentElement.setAttribute('data-theme', effectiveScheme);
     }

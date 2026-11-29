@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet, Platform } from 'react-native';
-import { useVehicles } from '../../context/VehicleContext';
+import { useVehicleState, useVehicleDispatch } from '../../context/VehicleContext';
 import { useUI } from '../../context/UIContext';
 import { BayZone, TaskType, VehicleCategoryType } from '../../types/vehicle';
 import { Car, Wrench, Navigation, Send, CheckSquare, Square, Clock, Zap } from 'lucide-react-native';
@@ -15,7 +15,8 @@ import { APP_TERMINOLOGY } from '../../constants/terminology';
 
 export const AddVehicleModal: React.FC = () => {
   const { isAddModalOpen, setIsAddModalOpen, workshopMode } = useUI();
-  const { addVehicle, vehicles } = useVehicles();
+  const { vehicles } = useVehicleState();
+  const { addVehicle } = useVehicleDispatch();
   const { colors, isDark } = useTheme();
 
   const [vehicleNo, setVehicleNo] = useState<string>('');
@@ -75,7 +76,7 @@ export const AddVehicleModal: React.FC = () => {
 
     setIsSubmitting(true);
     try {
-      await addVehicle(
+      const added = await addVehicle(
         vehicleNo.trim(),
         selectedTasks,
         targetZone,
@@ -89,16 +90,18 @@ export const AddVehicleModal: React.FC = () => {
         assignedAdvisor.trim() || null,
         vehicleType || null
       );
-      setIsAddModalOpen(false);
-      setVehicleNo('');
-      setRemarks('');
-      setTechnicianName('');
-      setAssignedAdvisor('');
-      setVehicleType(null);
-      setIsBooking(false);
-      setHasAdditionalRepairs(false);
-      setIsUrgent(false);
-      setUrgentNote('');
+      if (added) {
+        setIsAddModalOpen(false);
+        setVehicleNo('');
+        setRemarks('');
+        setTechnicianName('');
+        setAssignedAdvisor('');
+        setVehicleType(null);
+        setIsBooking(false);
+        setHasAdditionalRepairs(false);
+        setIsUrgent(false);
+        setUrgentNote('');
+      }
     } catch (err) {
       console.error('Failed to add vehicle:', err);
     } finally {

@@ -1,11 +1,13 @@
 import { useState, useMemo } from "react";
-import { useVehicles } from "../context/VehicleContext";
+import { useVehicleState, useVehicleDispatch } from "../context/VehicleContext";
+import { useUI } from "../context/UIContext";
 import { usePermissions } from "./usePermissions";
-import { matchesVehicleSearch } from "../utils/searchUtils";
-import { getSriLankaTodayString, getSriLankaDayStartISO } from "../utils/workshopHoursUtils";
+import { filterReadyInspectionVehicles } from "../utils/vehicleUtils";
 
 export const useAdvisorInspection = () => {
-  const { vehicles, finishVehicleJobSheet, setSelectedVehicle, searchQuery, showMyVehiclesOnly, isLoading, workshopMode } = useVehicles();
+  const { vehicles, isLoading } = useVehicleState();
+  const { finishVehicleJobSheet, setSelectedVehicle } = useVehicleDispatch();
+  const { searchQuery, showMyVehiclesOnly, workshopMode } = useUI();
   const { canFinishJob } = usePermissions();
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
 
@@ -13,24 +15,10 @@ export const useAdvisorInspection = () => {
     setExpandedCards(prev => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const readyVehicles = useMemo(() => {
-    const startOfTodayISO = getSriLankaDayStartISO(getSriLankaTodayString());
-    const startOfToday = new Date(startOfTodayISO);
-
-    return vehicles.filter(v => {
-      const isReady = v.current_zone === "inspection" && !v.is_finished;
-      if (!isReady) return false;
-      const isRepairs = Boolean(v.has_additional_repairs);
-      if (workshopMode === 'general' && isRepairs) return false;
-      if (workshopMode === 'repairs' && !isRepairs) return false;
-      const d = new Date(v.intake_at || v.created_at);
-      // Auto-clear: previous-day general service inspection vehicles are rolled over (repair vehicles stay multi-day)
-      if (!isRepairs && !Number.isNaN(d.getTime()) && d < startOfToday) {
-        return false;
-      }
-      return matchesVehicleSearch(v.vehicle_no, searchQuery);
-    });
-  }, [vehicles, searchQuery, workshopMode]);
+  const readyVehicles = useMemo(
+    () => filterReadyInspectionVehicles(vehicles, searchQuery, workshopMode),
+    [vehicles, searchQuery, workshopMode]
+  );
 
   return {
     readyVehicles,

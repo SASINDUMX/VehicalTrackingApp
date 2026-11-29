@@ -41,6 +41,7 @@ export const TimerPill: React.FC<TimerPillProps> = React.memo(({
     </View>
   );
 });
+TimerPill.displayName = 'TimerPill';
 
 const styles = StyleSheet.create({
   pill: {

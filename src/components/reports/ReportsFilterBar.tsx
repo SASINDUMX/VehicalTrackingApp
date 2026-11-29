@@ -4,6 +4,7 @@ import { Calendar, Filter } from 'lucide-react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { ThemeDatePicker } from '../shared/ThemeDatePicker';
 import { DateFilterPreset, StatusFilterPreset } from '../../utils/reportExportUtils';
+import { getSriLankaTodayString } from '../../utils/workshopHoursUtils';
 
 export interface ReportsFilterBarProps {
   reportStream: 'general' | 'repairs';
@@ -37,6 +38,7 @@ export const ReportsFilterBar: React.FC<ReportsFilterBarProps> = ({
   onCustomEndDateChange,
 }) => {
   const { colors, isDark } = useTheme();
+  const todayStr = getSriLankaTodayString();
 
   return (
     <View
@@ -146,13 +148,14 @@ export const ReportsFilterBar: React.FC<ReportsFilterBarProps> = ({
           label="FROM:"
           value={customDate}
           onChange={onCustomDateChange}
-          maxDate={customEndDate || undefined}
+          maxDate={customEndDate && customEndDate < todayStr ? customEndDate : todayStr}
         />
         <ThemeDatePicker
           label="TO:"
           value={customEndDate}
           onChange={onCustomEndDateChange}
           minDate={customDate || undefined}
+          maxDate={todayStr}
         />
       </View>
 

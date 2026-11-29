@@ -1,7 +1,8 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { View, TouchableOpacity, StyleSheet, ScrollView, Text } from 'react-native';
 import { ArrowLeft, Download, Printer } from 'lucide-react-native';
-import { useVehicles } from '../../context/VehicleContext';
+import { useVehicleState, useVehicleDispatch } from '../../context/VehicleContext';
+import { useUI } from '../../context/UIContext';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { usePermissions } from '../../hooks/usePermissions';
@@ -15,6 +16,7 @@ import {
   filterVehiclesForReport,
   getDatePresetRangeDescription,
   calculateReportKPIs,
+  computeStreamSummaryKPIs,
   exportServiceLogsToCSV,
   exportServiceLogsToPDF,
 } from '../../utils/reportExportUtils';
@@ -40,16 +42,17 @@ const STATUS_PRESETS: { id: StatusFilterPreset; label: string }[] = [
 ];
 
 export const ServiceReportsModal: React.FC = () => {
+  const { vehicles } = useVehicleState();
+  const { fetchHistoricalVehicles } = useVehicleDispatch();
   const {
-    vehicles,
-    fetchHistoricalVehicles,
     setIsReportsModalOpen,
     activeReportsTab,
     isCalculationInfoOpen,
     setIsCalculationInfoOpen,
     reportsRefreshTrigger,
     workshopMode,
-  } = useVehicles();
+    showToast,
+  } = useUI();
   const { activeBranchId } = useAuth();
   const { colors, isDark } = useTheme();
   const { canViewAuditLogs } = usePermissions();
@@ -153,7 +156,7 @@ export const ServiceReportsModal: React.FC = () => {
       .then((res) => {
         if (!isCancelled && res) {
           if (res.kpis) setServerKPIs(res.kpis as ReportKPIs);
-          if (res.records && res.records.length > 0) {
+          if (Array.isArray(res.records)) {
             setServerRecords(res.records as ServerReportRecord[]);
             setIsLoadingReport(false);
             return;
@@ -177,6 +180,7 @@ export const ServiceReportsModal: React.FC = () => {
         }
       })
       .catch(() => {
+        if (isCancelled) return;
         const slToday = getSriLankaTodayString();
         const isTodayRange = customDate === slToday && customEndDate === slToday;
         if (isTodayRange) {
@@ -234,7 +238,7 @@ export const ServiceReportsModal: React.FC = () => {
       serverKPIs.alignmentBay &&
       serverKPIs.hoistBay
     ) {
-      return serverKPIs;
+      return computeStreamSummaryKPIs(streamFilteredVehicles, serverKPIs);
     }
     return calculateReportKPIs(streamFilteredVehicles as any);
   }, [isLoadingReport, serverKPIs, streamFilteredVehicles]);
@@ -342,7 +346,12 @@ export const ServiceReportsModal: React.FC = () => {
                 { backgroundColor: colors.primary, opacity: isLoadingReport ? 0.6 : 1 },
               ]}
               disabled={isLoadingReport}
-              onPress={() => exportServiceLogsToPDF(streamFilteredVehicles, effectiveExportKPIs, activeFilterLabel, reportStream)}
+              onPress={() => {
+                const opened = exportServiceLogsToPDF(streamFilteredVehicles, effectiveExportKPIs, activeFilterLabel, reportStream);
+                if (!opened) {
+                  showToast('Popup Blocked', 'Please allow popups for this site to print or save the PDF report.', 'warning');
+                }
+              }}
               activeOpacity={0.8}
             >
               <Printer size={15} color="#ffffff" />

@@ -1,26 +1,21 @@
 import { Platform } from 'react-native';
+import { safeStorage } from './supabase';
 
 class HapticFeedbackService {
   private isMuted: boolean = false;
 
   constructor() {
-    if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
-      this.isMuted = localStorage.getItem('um_haptics_muted') === 'true';
-    }
+    this.isMuted = safeStorage.getItem('um_haptics_muted') === 'true';
   }
 
   public setMuted(muted: boolean) {
     this.isMuted = muted;
-    if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
-      localStorage.setItem('um_haptics_muted', muted ? 'true' : 'false');
-    }
+    safeStorage.setItem('um_haptics_muted', muted ? 'true' : 'false');
   }
 
   public getMuted(): boolean {
-    if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
-      return localStorage.getItem('um_haptics_muted') === 'true';
-    }
-    return this.isMuted;
+    const stored = safeStorage.getItem('um_haptics_muted');
+    return stored !== null ? stored === 'true' : this.isMuted;
   }
 
   /**

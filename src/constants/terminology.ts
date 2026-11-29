@@ -216,4 +216,9 @@ export const APP_TERMINOLOGY = {
     noReportRecordsTitle: 'No Records Found',
     noReportRecordsSubtitle: 'No vehicles found matching the selected date and status filters.',
   },
+
+  support: {
+    whatsAppNumber: process.env.EXPO_PUBLIC_SUPPORT_WHATSAPP || '94757656427',
+    email: process.env.EXPO_PUBLIC_SUPPORT_EMAIL || 'support@unitedmotors.lk',
+  },
 } as const;

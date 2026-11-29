@@ -8,7 +8,8 @@ import { VehicleCardHeader } from '../shared/VehicleCardHeader';
 import { VehicleProgressBar } from '../shared/VehicleProgressBar';
 import { sortWorkshopVehicles, calculateJobSheetProgress, deduplicateTasks } from '../../utils/vehicleUtils';
 import { matchesVehicleSearch } from '../../utils/searchUtils';
-import { useVehicles } from '../../context/VehicleContext';
+import { useVehicleState, useVehicleDispatch } from '../../context/VehicleContext';
+import { useUI } from '../../context/UIContext';
 import { usePermissions } from '../../hooks/usePermissions';
 import { usePinnedVehicles } from '../../hooks/usePinnedVehicles';
 import { Vehicle, BayZone } from '../../types/vehicle';
@@ -23,16 +24,9 @@ interface PendingTransferState {
 }
 
 export const WaitingAreaStationView: React.FC = React.memo(() => {
-  const {
-    vehicles,
-    isLoading,
-    searchQuery,
-    workshopMode,
-    showMyVehiclesOnly,
-    transferVehicleZone,
-    finishVehicleJobSheet,
-    setSelectedVehicle,
-  } = useVehicles();
+  const { vehicles, isLoading } = useVehicleState();
+  const { transferVehicleZone, finishVehicleJobSheet, setSelectedVehicle } = useVehicleDispatch();
+  const { searchQuery, workshopMode, showMyVehiclesOnly } = useUI();
   const { colors, isDark } = useTheme();
   const { canTransferVehicle, canManageBay, isMasterAccess, canFinishJob, displayName } = usePermissions();
   const { togglePin, isPinned } = usePinnedVehicles();

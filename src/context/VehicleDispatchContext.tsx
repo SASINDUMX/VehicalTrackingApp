@@ -8,11 +8,8 @@ import { getBreakOverlap } from '../utils/workshopHoursUtils';
 import { APP_TERMINOLOGY } from '../constants/terminology';
 import { isSupabaseConnected } from '../lib/supabase';
 import { useAuth } from './AuthContext';
+import { useUI } from './UIContext';
 import { VehicleInternalContext } from './VehicleStateContext';
-
-const showError = (title: string, message: string) => {
-  console.warn(`[${title}] ${message}`);
-};
 
 const isNetworkOrOfflineError = (err: any): boolean => {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
@@ -44,9 +41,8 @@ export interface VehicleDispatchContextType {
     hasAdditionalRepairs?: boolean,
     assignedAdvisor?: string | null,
     vehicleType?: string | null
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   updateVehiclePlate: (vehicleId: string, newPlate: string) => Promise<boolean>;
-  toggleVehiclePause: (vehicleId: string, isPaused: boolean, reason?: string) => Promise<boolean>;
   transferToRepairs: (vehicleId: string, isRepairs: boolean, reason?: string) => Promise<boolean>;
   updateVehicleJobOrder: (
     vehicleId: string,
@@ -61,7 +57,7 @@ export interface VehicleDispatchContextType {
       is_booking?: boolean;
       has_additional_repairs?: boolean;
     }
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   toggleTaskCompletion: (vehicleId: string, taskId: string, completedBy?: string) => Promise<void>;
   transferVehicleZone: (
     vehicleId: string,
@@ -80,6 +76,8 @@ export interface VehicleDispatchContextType {
     customEndDate?: string
   ) => Promise<Vehicle[]>;
   drainOutbox: () => Promise<{ successCount: number; failureCount: number }>;
+  retryFailedOutbox: () => Promise<{ successCount: number; failureCount: number }>;
+  discardFailedOutbox: () => void;
   setSelectedVehicle: (vehicle: Vehicle | null) => void;
   setCurrentRole: (role: UserRole) => void;
   setActiveTab: (tab: NavigationTab) => void;
@@ -88,8 +86,18 @@ export interface VehicleDispatchContextType {
 export const VehicleDispatchContext = createContext<VehicleDispatchContextType | undefined>(undefined);
 
 export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const { activeBranchId } = useAuth();
+  const { activeBranchId, user } = useAuth();
+  const activeUserId = user?.id as string | undefined;
+  const { showToast } = useUI();
   const internal = useContext(VehicleInternalContext);
+
+  const showError = useCallback(
+    (title: string, message: string) => {
+      console.warn(`[${title}] ${message}`);
+      showToast(title, message, 'error');
+    },
+    [showToast]
+  );
 
   if (!internal) {
     throw new Error('VehicleDispatchProvider must be nested within VehicleStateProvider');
@@ -108,19 +116,34 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
     fetchSupabaseData,
   } = internal;
 
-  // Drain Outbox
+  // Drain Outbox scoped strictly to active authenticated user + branch
   const drainOutbox = useCallback(async () => {
-    const res = await outboxService.drainQueue();
+    if (!activeUserId) return { successCount: 0, failureCount: 0 };
+    const res = await outboxService.drainQueue({ branchId: activeBranchId, userId: activeUserId });
     if (res.successCount > 0) {
       debouncedRefetch();
     }
     return res;
-  }, [debouncedRefetch]);
+  }, [activeBranchId, activeUserId, debouncedRefetch]);
+
+  const retryFailedOutbox = useCallback(async () => {
+    if (!activeUserId) return { successCount: 0, failureCount: 0 };
+    const res = await outboxService.retryFailed({ branchId: activeBranchId, userId: activeUserId });
+    if (res.successCount > 0) {
+      debouncedRefetch();
+    }
+    return res;
+  }, [activeBranchId, activeUserId, debouncedRefetch]);
+
+  const discardFailedOutbox = useCallback(() => {
+    outboxService.discardFailed({ branchId: activeBranchId, userId: activeUserId });
+  }, [activeBranchId, activeUserId]);
 
   // Auto-drain when connection is restored, tab becomes visible/focused, or via retry interval
   useEffect(() => {
+    const scope = { branchId: activeBranchId, userId: activeUserId };
     const triggerDrainIfPending = () => {
-      if (outboxService.getPendingCount() > 0) {
+      if (activeUserId && outboxService.getPendingCount(scope) > 0) {
         drainOutbox();
       }
     };
@@ -130,7 +153,8 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
 
     // 2. Subscribe to queue changes: set up periodic retry interval if items are pending
     let retryTimer: any = null;
-    const updateRetryInterval = (pendingCount: number) => {
+    const updateRetryInterval = () => {
+      const pendingCount = activeUserId ? outboxService.getPendingCount(scope) : 0;
       if (pendingCount > 0 && !retryTimer) {
         retryTimer = setInterval(() => {
           triggerDrainIfPending();
@@ -141,8 +165,8 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
       }
     };
 
-    const unsubscribe = outboxService.subscribe((count) => {
-      updateRetryInterval(count);
+    const unsubscribe = outboxService.subscribe(() => {
+      updateRetryInterval();
     });
 
     // 3. Web lifecycle listeners for connection recovery and focus/visibility return
@@ -176,7 +200,7 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
       unsubscribe();
       if (retryTimer) clearInterval(retryTimer);
     };
-  }, [drainOutbox]);
+  }, [drainOutbox, activeBranchId, activeUserId]);
 
   // 1. ADD VEHICLE
   const addVehicle = useCallback(
@@ -199,7 +223,7 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
       const existing = currentList.find(v => !v.is_finished && v.vehicle_no.trim().toUpperCase() === cleanNo);
       if (existing) {
         showError('Duplicate Vehicle', `Vehicle ${cleanNo} is already active in the workshop.`);
-        return;
+        return false;
       }
 
       locallyCreatedVehiclesRef.current.add(cleanNo);
@@ -299,16 +323,26 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
         if (isMountedRef.current) {
           setVehicles(prev => prev.map(v => (v.id === newVehicleId ? created : v)));
         }
+        return true;
       } catch (err) {
         locallyCreatedVehiclesRef.current.delete(cleanNo);
         console.error('[VehicleDispatchContext] addVehicle error:', err);
         if (isMountedRef.current) {
           setVehicles(prevVehicles);
-          showError('Add Vehicle Failed', 'Could not save the vehicle. Please try again.');
+          if (isNetworkOrOfflineError(err)) {
+            showToast(
+              'Offline Intake Unavailable',
+              'Please reconnect to Wi-Fi before registering a new vehicle.',
+              'warning'
+            );
+          } else {
+            showError('Add Vehicle Failed', 'Could not save the vehicle. Please try again.');
+          }
         }
+        return false;
       }
     },
-    [activeBranchId, setVehicles, locallyCreatedVehiclesRef, isMountedRef, vehiclesRef]
+    [activeBranchId, setVehicles, locallyCreatedVehiclesRef, isMountedRef, vehiclesRef, showError, showToast]
   );
 
   // 2. UPDATE VEHICLE LICENSE PLATE
@@ -332,7 +366,7 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
       } catch (err: any) {
         if (isNetworkOrOfflineError(err)) {
           console.warn('[VehicleDispatchContext] Offline: Enqueued updateVehiclePlate to outbox');
-          outboxService.enqueue('UPDATE_PLATE', { vehicleId, newPlate: cleanPlate }, activeBranchId);
+          outboxService.enqueue('UPDATE_PLATE', { vehicleId, newPlate: cleanPlate }, activeBranchId, activeUserId);
           try { hapticService.triggerLightHaptic(); } catch { /* ignore */ }
           return true;
         }
@@ -344,51 +378,10 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
         return false;
       }
     },
-    [activeBranchId, setVehicles, isMountedRef, vehiclesRef]
+    [activeBranchId, activeUserId, setVehicles, isMountedRef, vehiclesRef, showError]
   );
 
-  // 3. TOGGLE VEHICLE PAUSE / HOLD
-  const toggleVehiclePause = useCallback(
-    async (vehicleId: string, isPaused: boolean, reason?: string): Promise<boolean> => {
-      const prevVehicles = vehiclesRef.current;
-      const nowIso = new Date().toISOString();
-
-      setVehicles(prev =>
-        prev.map(v => {
-          if (v.id !== vehicleId) return v;
-          return {
-            ...v,
-            is_paused: isPaused,
-            paused_at: isPaused ? nowIso : null,
-            pause_reason: isPaused ? (reason || 'major_repair') : null,
-            status: isPaused ? 'on_hold' : 'active',
-          };
-        })
-      );
-
-      try {
-        await vehicleService.togglePauseVehicle(vehicleId, isPaused, reason);
-        try { hapticService.triggerLightHaptic(); } catch { /* ignore */ }
-        return true;
-      } catch (err: any) {
-        if (isNetworkOrOfflineError(err)) {
-          console.warn('[VehicleDispatchContext] Offline: Enqueued toggleVehiclePause to outbox');
-          outboxService.enqueue('TOGGLE_PAUSE', { vehicleId, isPaused, reason }, activeBranchId);
-          try { hapticService.triggerLightHaptic(); } catch { /* ignore */ }
-          return true;
-        }
-        console.error('[VehicleDispatchContext] toggleVehiclePause error:', err);
-        if (isMountedRef.current) {
-          setVehicles(prevVehicles);
-          showError('Pause Failed', err?.message || 'Could not update vehicle hold state.');
-        }
-        return false;
-      }
-    },
-    [activeBranchId, setVehicles, isMountedRef, vehiclesRef]
-  );
-
-  // 3b. TRANSFER TO REPAIRS STREAM
+  // 3. TRANSFER TO REPAIRS STREAM
   const transferToRepairs = useCallback(
     async (vehicleId: string, isRepairs: boolean, reason: string = 'major_repair'): Promise<boolean> => {
       const prevVehicles = vehiclesRef.current;
@@ -412,7 +405,7 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
       } catch (err: any) {
         if (isNetworkOrOfflineError(err)) {
           console.warn('[VehicleDispatchContext] Offline: Enqueued transferToRepairs to outbox');
-          outboxService.enqueue('TRANSFER_TO_REPAIRS', { vehicleId, isRepairs, reason }, activeBranchId);
+          outboxService.enqueue('TRANSFER_TO_REPAIRS', { vehicleId, isRepairs, reason }, activeBranchId, activeUserId);
           try { hapticService.triggerSuccessHaptic(); } catch { /* ignore */ }
           return true;
         }
@@ -424,7 +417,7 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
         return false;
       }
     },
-    [activeBranchId, setVehicles, isMountedRef, vehiclesRef]
+    [activeBranchId, activeUserId, setVehicles, isMountedRef, vehiclesRef, showError]
   );
 
   // 4. UPDATE JOB ORDER
@@ -446,7 +439,17 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
       try { hapticService.triggerLightHaptic(); } catch { /* ignore */ }
       const currentList = vehiclesRef.current;
       const targetVehicle = currentList.find(v => v.id === vehicleId);
-      if (!targetVehicle) return;
+      if (!targetVehicle) return false;
+
+      // Only propagate has_additional_repairs when it actually changed on an active/unfinished vehicle
+      const effectiveMetadata = metadata ? { ...metadata } : undefined;
+      if (
+        effectiveMetadata &&
+        effectiveMetadata.has_additional_repairs !== undefined &&
+        (targetVehicle.is_finished || effectiveMetadata.has_additional_repairs === Boolean(targetVehicle.has_additional_repairs))
+      ) {
+        delete effectiveMetadata.has_additional_repairs;
+      }
 
       const completedTaskTypes = targetVehicle.tasks
         .filter(t => t.is_completed)
@@ -480,19 +483,23 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
             };
           });
 
+          const canToggleRepairStatus = !v.is_finished && !v.is_paused;
+
           return {
             ...v,
             tasks: updatedTasks,
             remarks: updatedRemarks,
-            ...(metadata?.vehicle_no ? { vehicle_no: metadata.vehicle_no.trim().toUpperCase() } : {}),
-            ...(metadata?.technician_name !== undefined ? { technician_name: metadata.technician_name } : {}),
-            ...(metadata?.assigned_advisor !== undefined ? { assigned_advisor: metadata.assigned_advisor ? metadata.assigned_advisor.trim() : null } : {}),
-            ...(metadata?.vehicle_type !== undefined ? { vehicle_type: metadata.vehicle_type || null } : {}),
-            ...(metadata?.is_booking !== undefined ? { is_booking: metadata.is_booking } : {}),
-            ...(metadata?.has_additional_repairs !== undefined ? {
-              has_additional_repairs: metadata.has_additional_repairs,
-              status: metadata.has_additional_repairs ? 'on_hold' : (v.status === 'on_hold' ? 'active' : v.status),
-              pause_reason: metadata.has_additional_repairs ? (v.pause_reason || 'major_repair') : (v.pause_reason === 'major_repair' ? null : v.pause_reason),
+            ...(effectiveMetadata?.vehicle_no ? { vehicle_no: effectiveMetadata.vehicle_no.trim().toUpperCase() } : {}),
+            ...(effectiveMetadata?.technician_name !== undefined ? { technician_name: effectiveMetadata.technician_name } : {}),
+            ...(effectiveMetadata?.assigned_advisor !== undefined ? { assigned_advisor: effectiveMetadata.assigned_advisor ? effectiveMetadata.assigned_advisor.trim() : null } : {}),
+            ...(effectiveMetadata?.vehicle_type !== undefined ? { vehicle_type: effectiveMetadata.vehicle_type || null } : {}),
+            ...(effectiveMetadata?.is_booking !== undefined ? { is_booking: effectiveMetadata.is_booking } : {}),
+            ...(effectiveMetadata?.has_additional_repairs !== undefined ? {
+              has_additional_repairs: effectiveMetadata.has_additional_repairs,
+              ...(canToggleRepairStatus ? {
+                status: effectiveMetadata.has_additional_repairs ? 'on_hold' : (v.status === 'on_hold' ? 'active' : v.status),
+                pause_reason: effectiveMetadata.has_additional_repairs ? (v.pause_reason || 'major_repair') : (v.pause_reason === 'major_repair' ? null : v.pause_reason),
+              } : {}),
             } : {}),
             ...(urgencyData !== undefined ? {
               is_urgent: urgencyData.is_urgent,
@@ -509,8 +516,9 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
           finalTaskTypes,
           updatedRemarks,
           urgencyData,
-          metadata
+          effectiveMetadata
         );
+        return true;
       } catch (err) {
         if (isNetworkOrOfflineError(err)) {
           console.warn('[VehicleDispatchContext] Offline: Enqueued updateVehicleJobOrder to outbox');
@@ -520,18 +528,19 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
             finalTaskTypes,
             updatedRemarks,
             urgencyData,
-            metadata,
-          }, activeBranchId);
-          return;
+            metadata: effectiveMetadata,
+          }, activeBranchId, activeUserId);
+          return true;
         }
         console.error('[VehicleDispatchContext] updateJobOrder error:', err);
         if (isMountedRef.current) {
           setVehicles(prevVehicles);
           showError('Update Failed', 'Could not update vehicle job order.');
         }
+        return false;
       }
     },
-    [activeBranchId, setVehicles, isMountedRef, vehiclesRef]
+    [activeBranchId, activeUserId, setVehicles, isMountedRef, vehiclesRef, showError]
   );
 
   // 5. TOGGLE TASK COMPLETION
@@ -575,7 +584,17 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
       } catch (err) {
         if (isNetworkOrOfflineError(err)) {
           console.warn('[VehicleDispatchContext] Offline: Enqueued toggleTask to outbox');
-          outboxService.enqueue('TOGGLE_TASK', { taskId, nextCompleted, completedBy }, activeBranchId);
+          outboxService.enqueue(
+            'TOGGLE_TASK',
+            {
+              taskId,
+              nextCompleted,
+              completedBy,
+              fallback: { vehicleId, taskType: targetTask.task_type },
+            },
+            activeBranchId,
+            activeUserId
+          );
           return;
         }
         console.error('[VehicleDispatchContext] toggleTask error:', err);
@@ -585,7 +604,7 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
         }
       }
     },
-    [activeBranchId, setVehicles, isMountedRef, vehiclesRef]
+    [activeBranchId, activeUserId, setVehicles, isMountedRef, vehiclesRef, showError]
   );
 
   // 6. START STAGE WORK
@@ -616,7 +635,7 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
       } catch (err: any) {
         if (isNetworkOrOfflineError(err)) {
           console.warn('[VehicleDispatchContext] Offline: Enqueued startStageWork to outbox');
-          outboxService.enqueue('START_STAGE_WORK', { vehicleId, startedBy }, activeBranchId);
+          outboxService.enqueue('START_STAGE_WORK', { vehicleId, startedBy }, activeBranchId, activeUserId);
           try { hapticService.triggerLightHaptic(); } catch { /* ignore */ }
           isPersistedOrQueued = true;
         } else {
@@ -657,7 +676,7 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
       }
       return false;
     },
-    [activeBranchId, setVehicles, isMountedRef, vehiclesRef]
+    [activeBranchId, activeUserId, setVehicles, isMountedRef, vehiclesRef, showError]
   );
 
   // 7. TRANSFER VEHICLE ZONE
@@ -713,7 +732,7 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
       } catch (err: any) {
         if (isNetworkOrOfflineError(err)) {
           console.warn('[VehicleDispatchContext] Offline: Enqueued transferVehicleZone to outbox');
-          outboxService.enqueue('TRANSFER_ZONE', { vehicleId, toZone: targetZone, movedBy: mover }, activeBranchId);
+          outboxService.enqueue('TRANSFER_ZONE', { vehicleId, toZone: targetZone, movedBy: mover }, activeBranchId, activeUserId);
           try { hapticService.triggerLightHaptic(); } catch { /* ignore */ }
           isPersistedOrQueued = true;
         } else {
@@ -730,10 +749,14 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
           prev.map(v => {
             if (v.id !== vehicleId) return v;
             const updatedLogs = [...v.stage_logs];
-            const lastIdx = updatedLogs.length - 1;
 
-            if (lastIdx >= 0 && !updatedLogs[lastIdx].exited_at) {
-              const prevL = updatedLogs[lastIdx];
+            // Locate the specific source log being exited so Realtime CDC inserts for targetZone are never closed as bypassed
+            const sourceIdx = lastLog?.id
+              ? updatedLogs.findIndex(l => l.id === lastLog.id)
+              : updatedLogs.findIndex(l => !l.exited_at && l.to_zone === targetVehicle.current_zone);
+
+            if (sourceIdx >= 0 && !updatedLogs[sourceIdx].exited_at) {
+              const prevL = updatedLogs[sourceIdx];
               const entered = new Date(prevL.entered_at).getTime();
               const exitTime = new Date(now).getTime();
               const dur = Math.max(0, Math.floor((exitTime - entered) / 1000));
@@ -743,7 +766,7 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
                 : dur;
 
               const bayTask = v.tasks.find(
-                t => APP_TERMINOLOGY.tasks[t.task_type]?.stationId === v.current_zone
+                t => APP_TERMINOLOGY.tasks[t.task_type]?.stationId === prevL.to_zone
               );
               const taskCompletedMs = bayTask?.completed_at ? new Date(bayTask.completed_at).getTime() : Number.NaN;
               const queueOut = !Number.isNaN(taskCompletedMs) && taskCompletedMs >= entered && taskCompletedMs <= exitTime
@@ -753,7 +776,7 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
               const totalIdle = prevL.work_started_at ? (queueIn + queueOut) : dur;
               const { breakSeconds } = getBreakOverlap(new Date(entered), new Date(exitTime));
 
-              updatedLogs[lastIdx] = {
+              updatedLogs[sourceIdx] = {
                 ...prevL,
                 exited_at: now,
                 duration_seconds: dur,
@@ -762,17 +785,28 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
               };
             }
 
-            updatedLogs.push({
-              id: `log-${Date.now()}`,
-              vehicle_id: vehicleId,
-              from_zone: v.current_zone,
-              to_zone: targetZone,
-              entered_at: now,
-              exited_at: null,
-              duration_seconds: 0,
-              work_started_at: null,
-              idle_seconds: 0,
-            });
+            // Skip appending an optimistic target log if Realtime CDC has already delivered it
+            const hasActiveTargetLog = updatedLogs.some(
+              (l, idx) => idx !== sourceIdx && l.to_zone === targetZone && !l.exited_at
+            );
+
+            if (!hasActiveTargetLog) {
+              const nextVisitNumber =
+                updatedLogs.filter(l => l.to_zone === targetZone).length + 1;
+
+              updatedLogs.push({
+                id: `log-${Date.now()}`,
+                vehicle_id: vehicleId,
+                from_zone: targetVehicle.current_zone,
+                to_zone: targetZone,
+                entered_at: now,
+                exited_at: null,
+                duration_seconds: 0,
+                work_started_at: null,
+                idle_seconds: 0,
+                visit_number: nextVisitNumber,
+              });
+            }
 
             return {
               ...v,
@@ -789,7 +823,7 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
       }
       return false;
     },
-    [activeBranchId, setVehicles, isMountedRef, toggleTaskCompletion, vehiclesRef]
+    [activeBranchId, activeUserId, setVehicles, isMountedRef, toggleTaskCompletion, vehiclesRef, showError]
   );
 
   // 8. FINISH VEHICLE JOB SHEET
@@ -817,7 +851,7 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
       } catch (err: any) {
         if (isNetworkOrOfflineError(err)) {
           console.warn('[VehicleDispatchContext] Offline: Enqueued finishVehicleJobSheet to outbox');
-          outboxService.enqueue('FINISH_JOB', { vehicleId, advisorName }, activeBranchId);
+          outboxService.enqueue('FINISH_JOB', { vehicleId, advisorName }, activeBranchId, activeUserId);
           try { hapticService.triggerLightHaptic(); } catch { /* ignore */ }
           isPersistedOrQueued = true;
         } else {
@@ -866,7 +900,7 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
       }
       return false;
     },
-    [activeBranchId, setVehicles, isMountedRef, vehiclesRef]
+    [activeBranchId, activeUserId, setVehicles, isMountedRef, vehiclesRef, showError]
   );
 
   // 9. DELETE VEHICLE
@@ -890,7 +924,7 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
         }
       }
     },
-    [setVehicles, setSelectedVehicle, selectedVehicleStateRef, isMountedRef, vehiclesRef]
+    [setVehicles, setSelectedVehicle, selectedVehicleStateRef, isMountedRef, vehiclesRef, showError]
   );
 
   // 10. UPDATE URGENCY
@@ -914,7 +948,7 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
         }
       }
     },
-    [setVehicles, isMountedRef, vehiclesRef]
+    [setVehicles, isMountedRef, vehiclesRef, showError]
   );
 
   // 11. HISTORICAL VEHICLES QUERY
@@ -939,7 +973,6 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
     () => ({
       addVehicle,
       updateVehiclePlate,
-      toggleVehiclePause,
       transferToRepairs,
       updateVehicleJobOrder,
       toggleTaskCompletion,
@@ -951,6 +984,8 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
       refreshVehicles: () => fetchSupabaseData(false),
       fetchHistoricalVehicles,
       drainOutbox,
+      retryFailedOutbox,
+      discardFailedOutbox,
       setSelectedVehicle,
       setCurrentRole,
       setActiveTab,
@@ -958,7 +993,6 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
     [
       addVehicle,
       updateVehiclePlate,
-      toggleVehiclePause,
       transferToRepairs,
       updateVehicleJobOrder,
       toggleTaskCompletion,
@@ -970,6 +1004,8 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
       fetchSupabaseData,
       fetchHistoricalVehicles,
       drainOutbox,
+      retryFailedOutbox,
+      discardFailedOutbox,
       setSelectedVehicle,
       setCurrentRole,
       setActiveTab,

@@ -8,7 +8,8 @@
     "ios": "expo start --ios",
     "web": "expo start --web --port 8179",
     "build": "npx expo export --platform web && node scripts/post_build.js",
-    "lint": "tsc --noEmit && eslint ."
+    "lint": "tsc --noEmit && eslint \"src/**/*.{ts,tsx}\" App.tsx",
+    "test": "vitest run"
   },
   "dependencies": {
     "@expo/metro-runtime": "~4.0.1",
@@ -29,7 +30,8 @@
     "@types/react": "~18.3.12",
     "eslint": "^8.57.0",
     "eslint-config-expo": "~8.0.1",
-    "typescript": "^5.3.3"
+    "typescript": "^5.3.3",
+    "vitest": "^5.1.2"
   },
   "private": true
 }

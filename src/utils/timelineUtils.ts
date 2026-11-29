@@ -1,4 +1,4 @@
-import { Vehicle, BayZone, TaskType } from "../types/vehicle";
+import { Vehicle, BayZone } from "../types/vehicle";
 import { getTaskTypeForBay, getStageDurationBreakdown, formatDurationString } from "./vehicleUtils";
 
 export interface StageDefinition {
@@ -110,7 +110,9 @@ export const computeVehicleTimelineStages = (
       isRequired: isRequiredForZone(log.to_zone),
     };
 
-    const visitNum = log.visit_number || 1;
+    const visitNum =
+      log.visit_number ||
+      sortedLogs.slice(0, logIdx + 1).filter(l => l.to_zone === log.to_zone).length;
     const hasMultipleVisitsForZone = sortedLogs.filter(l => l.to_zone === log.to_zone).length > 1;
     const stageName = hasMultipleVisitsForZone ? `${baseDef.name} (Pass ${visitNum})` : baseDef.name;
 
@@ -184,11 +186,15 @@ export const computeVehicleTimelineStages = (
     const rawCompletedAt = isTaskActuallyDone ? currentTask?.completed_at : null;
 
     const isExited = Boolean(log.exited_at);
+    const enterTimeMs = new Date(log.entered_at).getTime();
     const completedTimeMs = rawCompletedAt ? new Date(rawCompletedAt).getTime() : Number.NaN;
     const exitTimeMs = log.exited_at ? new Date(log.exited_at).getTime() : Infinity;
 
-    // Resilient re-visit check: task was only done in this visit if completed on or before this visit exited
-    const wasCompletedInThisVisit = !Number.isNaN(completedTimeMs) && completedTimeMs <= exitTimeMs;
+    // Resilient re-visit check: task was only done in this visit if completed between this entry and exit
+    const wasCompletedInThisVisit =
+      !Number.isNaN(completedTimeMs) &&
+      (Number.isNaN(enterTimeMs) || completedTimeMs >= enterTimeMs) &&
+      completedTimeMs <= exitTimeMs;
     const workCompletedAt = wasCompletedInThisVisit ? rawCompletedAt : null;
 
     const isCompleted = isExited && !isCurrent && wasCompletedInThisVisit;
@@ -299,8 +305,6 @@ export const computeVehicleTimelineStages = (
   // Resolve connectors and last-in-order flag cleanly
   return allPreNodes.map((node, idx) => {
     const isLastInOrder = idx === allPreNodes.length - 1;
-    const nextNode = allPreNodes[idx + 1];
-    const isNextEntered = Boolean(nextNode && nextNode.logsForZone && nextNode.logsForZone.length > 0);
 
     let connectorType: TimelineConnectorType = 'none';
 

@@ -1,5 +1,30 @@
 import { Vehicle, VehicleTask, BayZone, TaskType, WorkshopMode } from "../types/vehicle";
 import { getNetWorkingSeconds, getBreakOverlap, getCurrentActiveBreak } from "./workshopHoursUtils";
+import { matchesVehicleSearch } from "./searchUtils";
+import { APP_TERMINOLOGY } from "../constants/terminology";
+
+const STATION_PLACEHOLDER_NAMES = new Set<string>([
+  'unassigned',
+  'workshop',
+  ...Object.values(APP_TERMINOLOGY.stations).map(s => s.name.toLowerCase()),
+]);
+
+/**
+ * Resolves the actual assigned mechanic name, ignoring default bay/station placeholders
+ * (e.g. 'Unassigned', 'Workshop', 'Workshop Bay', 'Hoist Bay').
+ */
+export const getEffectiveTechnicianName = (vehicle: {
+  technician_name?: string | null;
+  assigned_tech?: string | null;
+}): string | null => {
+  const explicit = vehicle.technician_name?.trim();
+  if (explicit) return explicit;
+  const fallback = vehicle.assigned_tech?.trim();
+  if (!fallback || STATION_PLACEHOLDER_NAMES.has(fallback.toLowerCase())) {
+    return null;
+  }
+  return fallback;
+};
 
 export interface ProgressResult {
   completedCount: number;
@@ -69,11 +94,19 @@ export const getBayForTaskType = (taskType: TaskType): BayZone => {
 };
 
 export const getVehicleEffectiveEndDate = (vehicle: Vehicle): Date => {
-  // Dispatched to Advisor Inspection Zone marks the definitive end of all vehicle time calculations
-  const inspLog = vehicle.stage_logs.find(l => l.to_zone === 'inspection');
-  if (inspLog?.entered_at) {
-    const d = new Date(inspLog.entered_at);
+  if (vehicle.effective_completed_at) {
+    const d = new Date(vehicle.effective_completed_at);
     if (!Number.isNaN(d.getTime())) return d;
+  }
+
+  // Dispatched to Advisor Inspection Zone marks the definitive end of all vehicle time calculations
+  // Use the latest inspection entry in case the vehicle was returned to a bay for rework
+  for (let i = vehicle.stage_logs.length - 1; i >= 0; i--) {
+    const log = vehicle.stage_logs[i];
+    if (log.to_zone === 'inspection' && log.entered_at) {
+      const d = new Date(log.entered_at);
+      if (!Number.isNaN(d.getTime())) return d;
+    }
   }
 
   if (vehicle.completed_at) {
@@ -337,9 +370,12 @@ export const getStageTiming = (
   const workStartedMs = new Date(workStartedAt).getTime();
   const queueInSec = Math.max(0, Math.floor((workStartedMs - enteredMs) / 1000));
 
-  // Case 2: Work has completed during this stage (Task marked Done on or before exit)
+  // Case 2: Work has completed during this stage (Task marked Done within this work window)
   const completedMs = workCompletedAt ? new Date(workCompletedAt).getTime() : Number.NaN;
-  const isDoneInThisStage = !Number.isNaN(completedMs) && completedMs <= endMs;
+  const isDoneInThisStage =
+    !Number.isNaN(completedMs) &&
+    completedMs >= workStartedMs &&
+    completedMs <= endMs;
 
   if (isDoneInThisStage) {
     // Clamp completedMs between workStartedMs and endMs
@@ -590,5 +626,25 @@ export const sortWorkshopVehicles = (
     return safeA - safeB;
   });
 };
+
+/**
+ * Filters active inspection vehicles matching the current stream mode and search query.
+ * Does not hide previous-day un-reconciled vehicles from the UI, preventing split-brain state
+ * where Overview/Search counters include a vehicle that the Ready tab omits.
+ */
+export const filterReadyInspectionVehicles = (
+  vehicles: Vehicle[],
+  searchQuery: string,
+  workshopMode: WorkshopMode
+): Vehicle[] => {
+  return vehicles.filter(v => {
+    if (v.current_zone !== 'inspection' || v.is_finished) return false;
+    const isRepairs = Boolean(v.has_additional_repairs);
+    if (workshopMode === 'general' && isRepairs) return false;
+    if (workshopMode === 'repairs' && !isRepairs) return false;
+    return matchesVehicleSearch(v.vehicle_no, searchQuery);
+  });
+};
+
 
 

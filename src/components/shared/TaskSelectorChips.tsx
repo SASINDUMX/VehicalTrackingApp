@@ -15,11 +15,11 @@ export interface TaskSelectorChipsProps {
   subTitle?: string;
 }
 
-const TASK_DEFINITIONS: Array<{
+const TASK_DEFINITIONS: {
   type: TaskType;
   label: string;
   getColors: (colors: any) => { dim: string; border: string; text: string };
-}> = [
+}[] = [
   {
     type: 'general_service',
     label: APP_TERMINOLOGY.tasks.general_service.label,

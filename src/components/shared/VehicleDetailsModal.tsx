@@ -1,8 +1,10 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, TextInput, Platform } from 'react-native';
-import { useVehicles } from '../../context/VehicleContext';
+import { useVehicleState, useVehicleDispatch } from '../../context/VehicleContext';
+import { useUI } from '../../context/UIContext';
+import { useVehicleModalTimers } from '../../hooks/useElapsedTimer';
 import { usePermissions } from '../../hooks/usePermissions';
-import { TaskType, Vehicle, VehicleCategoryType } from '../../types/vehicle';
+import { TaskType, VehicleCategoryType } from '../../types/vehicle';
 import { 
   Wrench, Pencil, Save, 
   Clock, Trash2, AlertTriangle,
@@ -17,22 +19,20 @@ import { ConfirmModal } from './ConfirmModal';
 import { VehicleNotePill } from './VehicleNotePill';
 import { TaskSelectorChips } from './TaskSelectorChips';
 import { UrgentToggleInput } from './UrgentToggleInput';
-import { computeVehicleModalTimers, getBayForTaskType } from '../../utils/vehicleUtils';
+import { getBayForTaskType } from '../../utils/vehicleUtils';
 import { useTheme } from '../../context/ThemeContext';
 import { APP_TERMINOLOGY } from '../../constants/terminology';
 import { VehicleTimelineView } from './VehicleTimelineView';
 
-const calculateTimers = (vehicle: Vehicle) => computeVehicleModalTimers(vehicle);
-
 export const VehicleDetailsModal: React.FC = () => {
-  const { 
-    selectedVehicle, 
-    setSelectedVehicle, 
-    updateVehicleJobOrder, 
-    updateVehiclePlate,
+  const { vehicles, selectedVehicle } = useVehicleState();
+  const {
+    setSelectedVehicle,
+    updateVehicleJobOrder,
     transferToRepairs,
-    deleteVehicle, 
-  } = useVehicles();
+    deleteVehicle,
+  } = useVehicleDispatch();
+  const { showToast } = useUI();
   const { canAddVehicle, canDeleteVehicle, canEditRemarks, canSetUrgent, canTransferToRepairs } = usePermissions();
   const { colors, isDark } = useTheme();
 
@@ -51,14 +51,10 @@ export const VehicleDetailsModal: React.FC = () => {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<boolean>(false);
   const [showTransferRepairsConfirm, setShowTransferRepairsConfirm] = useState<boolean>(false);
 
-  const initialTimers = useMemo(() => {
-    if (!selectedVehicle) return { totalElapsedStr: '0m 00s', grossElapsedStr: '0m 00s', activeStageDuration: '0m 00s', activeStageDurationRaw: '0m 00s' };
-    return calculateTimers(selectedVehicle);
-  }, [selectedVehicle]);
-
-  const [activeStageDurationRaw, setActiveStageDurationRaw] = useState<string>(initialTimers.activeStageDurationRaw);
-  const [totalElapsedStr, setTotalElapsedStr] = useState<string>(initialTimers.totalElapsedStr);
-  const [grossElapsedStr, setGrossElapsedStr] = useState<string>(initialTimers.grossElapsedStr);
+  const { activeStageDurationRaw, totalElapsedStr, grossElapsedStr } = useVehicleModalTimers(
+    selectedVehicle,
+    isEditing
+  );
   const [localIsUrgent, setLocalIsUrgent] = useState<boolean>(() => selectedVehicle?.is_urgent || false);
   const [localUrgentNote, setLocalUrgentNote] = useState<string>(() => selectedVehicle?.urgent_note || '');
 
@@ -78,37 +74,8 @@ export const VehicleDetailsModal: React.FC = () => {
       setIsEditing(false);
       setLocalIsUrgent(selectedVehicle.is_urgent || false);
       setLocalUrgentNote(selectedVehicle.urgent_note || '');
-
-      const current = calculateTimers(selectedVehicle);
-      setActiveStageDurationRaw(current.activeStageDurationRaw);
-      setTotalElapsedStr(current.totalElapsedStr);
-      setGrossElapsedStr(current.grossElapsedStr);
     }
   }, [selectedVehicle]);
-
-  // Synchronous ref to prevent stale closures during background Realtime updates
-  const selectedVehicleRef = useRef<Vehicle | null>(selectedVehicle);
-  useEffect(() => {
-    selectedVehicleRef.current = selectedVehicle;
-  });
-
-  // Live timer tick for active current stage duration & total elapsed time
-  useEffect(() => {
-    if (!selectedVehicle?.id) return;
-
-    const updateTimers = () => {
-      const current = selectedVehicleRef.current;
-      if (!current) return;
-      const timers = calculateTimers(current);
-      setTotalElapsedStr(timers.totalElapsedStr);
-      setGrossElapsedStr(timers.grossElapsedStr);
-      setActiveStageDurationRaw(timers.activeStageDurationRaw);
-    };
-
-    updateTimers(); // Immediate initial tick
-    const interval = setInterval(updateTimers, 1000);
-    return () => clearInterval(interval);
-  }, [selectedVehicle?.id]);
 
   if (!selectedVehicle) return null;
 
@@ -139,20 +106,29 @@ export const VehicleDetailsModal: React.FC = () => {
   };
 
   const handleSaveJobOrder = async () => {
+    const cleanPlate = editPlate.trim().toUpperCase();
+    const plateChanged = canAddVehicle && cleanPlate !== selectedVehicle.vehicle_no;
+
+    if (plateChanged) {
+      if (!isValidVehicleNo(cleanPlate)) {
+        showToast('Invalid License Plate', 'Use a valid Sri Lankan format such as CAB-1234 or 300-4234.', 'error');
+        return;
+      }
+      const isDuplicatePlate = vehicles.some(
+        v => v.id !== selectedVehicle.id && !v.is_finished && v.vehicle_no.trim().toUpperCase() === cleanPlate
+      );
+      if (isDuplicatePlate) {
+        showToast('Duplicate License Plate', `${cleanPlate} is already active on the floor.`, 'error');
+        return;
+      }
+    }
+
     setIsSubmitting(true);
     try {
-      // If plate changed and is valid, update plate
-      const cleanPlate = editPlate.trim().toUpperCase();
-      if (cleanPlate && cleanPlate !== selectedVehicle.vehicle_no) {
-        if (isValidVehicleNo(cleanPlate)) {
-          await updateVehiclePlate(selectedVehicle.id, cleanPlate);
-        }
-      }
-
-      // Only Master Access can alter job order tasks
-      // Non-master roles retain the original required tasks while saving remarks/urgency
-      const tasksToSave = canAddVehicle 
-        ? selectedTasks 
+      // Only Master Access can alter job order tasks or core vehicle metadata
+      // Non-master roles retain existing tasks/metadata while saving remarks/urgency
+      const tasksToSave = canAddVehicle
+        ? selectedTasks
         : selectedVehicle.tasks.filter(t => t.is_required).map(t => t.task_type);
 
       const remarksToSave = canEditRemarks ? remarks : (selectedVehicle.remarks || '');
@@ -161,20 +137,32 @@ export const VehicleDetailsModal: React.FC = () => {
         ? { is_urgent: localIsUrgent, urgent_note: localIsUrgent ? (localUrgentNote?.trim() || null) : null }
         : undefined;
 
-      const metadataToSave = {
-        vehicle_no: cleanPlate,
-        technician_name: technicianName.trim() || null,
-        assigned_advisor: assignedAdvisor.trim() || null,
-        vehicle_type: vehicleType || null,
-        is_booking: isBooking,
-        has_additional_repairs: hasAdditionalRepairs,
-      };
+      const metadataToSave = canAddVehicle
+        ? {
+            ...(plateChanged ? { vehicle_no: cleanPlate } : {}),
+            technician_name: technicianName.trim() || null,
+            assigned_advisor: assignedAdvisor.trim() || null,
+            vehicle_type: vehicleType || null,
+            is_booking: isBooking,
+            ...(!selectedVehicle.is_finished && hasAdditionalRepairs !== Boolean(selectedVehicle.has_additional_repairs)
+              ? { has_additional_repairs: hasAdditionalRepairs }
+              : {}),
+          }
+        : undefined;
 
-      // Single consolidated save: updates remarks, urgency, metadata, and only changed tasks in 1 batch
-      await updateVehicleJobOrder(selectedVehicle.id, tasksToSave, remarksToSave, urgencyData, metadataToSave);
+      // Single consolidated save: updates remarks, urgency, metadata, and changed tasks in 1 batch
+      const saved = await updateVehicleJobOrder(
+        selectedVehicle.id,
+        tasksToSave,
+        remarksToSave,
+        urgencyData,
+        metadataToSave
+      );
 
-      setIsEditing(false);
-      setSelectedVehicle(null);
+      if (saved) {
+        setIsEditing(false);
+        setSelectedVehicle(null);
+      }
     } catch (err) {
       console.error('Failed to update Job Order:', err);
     } finally {
@@ -216,6 +204,8 @@ export const VehicleDetailsModal: React.FC = () => {
                 style={[styles.cancelEditBtn, { backgroundColor: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.05)' }]}
                 onPress={() => {
                   setIsEditing(false);
+                  setEditPlate(selectedVehicle.vehicle_no);
+                  setSelectedTasks(selectedVehicle.tasks.filter(t => t.is_required).map(t => t.task_type));
                   setRemarks(selectedVehicle.remarks || '');
                   setTechnicianName(selectedVehicle.technician_name || '');
                   setAssignedAdvisor(selectedVehicle.assigned_advisor || '');
@@ -309,188 +299,192 @@ export const VehicleDetailsModal: React.FC = () => {
             {isEditing ? (
               /* --- EDIT JOB ORDER FORM MODE --- */
               <View style={styles.editContainer}>
-                {/* Plate Editing Input with Sri Lankan Validation */}
-                <View style={styles.remarksEditGroup}>
-                  <Text style={[styles.editSectionTitle, { color: colors.textSecondary }]}>VEHICLE REGISTRATION / LICENSE PLATE:</Text>
-                  <TextInput
-                    style={[
-                      styles.textAreaInput,
-                      {
-                        backgroundColor: isDark ? 'rgba(0, 0, 0, 0.2)' : 'rgba(0, 0, 0, 0.04)',
-                        borderColor: isValidVehicleNo(editPlate) ? colors.success : colors.borderGlass,
-                        color: colors.textPrimary,
-                        height: 44,
-                        paddingVertical: 10,
-                        fontWeight: '800',
-                        fontSize: 16,
-                      }
-                    ]}
-                    placeholder="e.g. CAB-7712, 300-4234, or WP-1234"
-                    placeholderTextColor={colors.textMuted}
-                    value={editPlate}
-                    onChangeText={(t) => setEditPlate(formatVehicleNoInput(t, editPlate))}
-                    autoCapitalize="characters"
-                    maxLength={8}
-                  />
-                  <Text style={{ fontSize: 11, color: isValidVehicleNo(editPlate) ? colors.success : colors.danger, marginTop: 4 }}>
-                    {isValidVehicleNo(editPlate) ? '✓ Valid Sri Lankan registration' : '✕ Format: CAB-1234, 300-4234, or 14-1234'}
-                  </Text>
-                </View>
-
                 {canAddVehicle && (
-                  <TaskSelectorChips
-                    selectedTasks={selectedTasks}
-                    onToggleTask={toggleTask}
-                    completedTasks={completedTaskTypes}
-                    startedTasks={startedTaskTypes}
-                    title="EDIT WORKSHOP TASKS:"
-                    subTitle="Tasks started or completed by technicians are locked and preserved."
-                  />
-                )}
+                  <>
+                    {/* Plate Editing Input with Sri Lankan Validation */}
+                    <View style={styles.remarksEditGroup}>
+                      <Text style={[styles.editSectionTitle, { color: colors.textSecondary }]}>VEHICLE REGISTRATION / LICENSE PLATE:</Text>
+                      <TextInput
+                        style={[
+                          styles.textAreaInput,
+                          {
+                            backgroundColor: isDark ? 'rgba(0, 0, 0, 0.2)' : 'rgba(0, 0, 0, 0.04)',
+                            borderColor: isValidVehicleNo(editPlate) ? colors.success : colors.borderGlass,
+                            color: colors.textPrimary,
+                            height: 44,
+                            paddingVertical: 10,
+                            fontWeight: '800',
+                            fontSize: 16,
+                          }
+                        ]}
+                        placeholder="e.g. CAB-7712, 300-4234, or WP-1234"
+                        placeholderTextColor={colors.textMuted}
+                        value={editPlate}
+                        onChangeText={(t) => setEditPlate(formatVehicleNoInput(t, editPlate))}
+                        autoCapitalize="characters"
+                        maxLength={8}
+                      />
+                      <Text style={{ fontSize: 11, color: isValidVehicleNo(editPlate) ? colors.success : colors.danger, marginTop: 4 }}>
+                        {isValidVehicleNo(editPlate) ? '✓ Valid Sri Lankan registration' : '✕ Format: CAB-1234, 300-4234, or 14-1234'}
+                      </Text>
+                    </View>
 
-                {/* Assigned Service Advisor (Optional) */}
-                <View style={styles.remarksEditGroup}>
-                  <Text style={[styles.editSectionTitle, { color: colors.textSecondary }]}>ASSIGNED SERVICE ADVISOR (OPTIONAL):</Text>
-                  <TextInput
-                    style={[
-                      styles.textAreaInput,
-                      {
-                        backgroundColor: isDark ? 'rgba(0, 0, 0, 0.2)' : 'rgba(0, 0, 0, 0.04)',
-                        borderColor: colors.borderGlass,
-                        color: colors.textPrimary,
-                        height: 44,
-                        paddingVertical: 10,
-                      }
-                    ]}
-                    placeholder="e.g. Advisor Car 2, Kasun (leave blank to assign later)"
-                    placeholderTextColor={colors.textMuted}
-                    value={assignedAdvisor}
-                    onChangeText={setAssignedAdvisor}
-                    autoCapitalize="words"
-                  />
-                </View>
+                    <TaskSelectorChips
+                      selectedTasks={selectedTasks}
+                      onToggleTask={toggleTask}
+                      completedTasks={completedTaskTypes}
+                      startedTasks={startedTaskTypes}
+                      title="EDIT WORKSHOP TASKS:"
+                      subTitle="Tasks started or completed by technicians are locked and preserved."
+                    />
 
-                {/* Assigned Technician (Optional) */}
-                <View style={styles.remarksEditGroup}>
-                  <Text style={[styles.editSectionTitle, { color: colors.textSecondary }]}>ASSIGNED TECHNICIAN (OPTIONAL):</Text>
-                  <TextInput
-                    style={[
-                      styles.textAreaInput,
-                      {
-                        backgroundColor: isDark ? 'rgba(0, 0, 0, 0.2)' : 'rgba(0, 0, 0, 0.04)',
-                        borderColor: colors.borderGlass,
-                        color: colors.textPrimary,
-                        height: 44,
-                        paddingVertical: 10,
-                      }
-                    ]}
-                    placeholder="e.g. Kasun, Nimal (leave blank to assign later)"
-                    placeholderTextColor={colors.textMuted}
-                    value={technicianName}
-                    onChangeText={setTechnicianName}
-                    autoCapitalize="words"
-                  />
-                </View>
+                    {/* Assigned Service Advisor (Optional) */}
+                    <View style={styles.remarksEditGroup}>
+                      <Text style={[styles.editSectionTitle, { color: colors.textSecondary }]}>ASSIGNED SERVICE ADVISOR (OPTIONAL):</Text>
+                      <TextInput
+                        style={[
+                          styles.textAreaInput,
+                          {
+                            backgroundColor: isDark ? 'rgba(0, 0, 0, 0.2)' : 'rgba(0, 0, 0, 0.04)',
+                            borderColor: colors.borderGlass,
+                            color: colors.textPrimary,
+                            height: 44,
+                            paddingVertical: 10,
+                          }
+                        ]}
+                        placeholder="e.g. Advisor Car 2, Kasun (leave blank to assign later)"
+                        placeholderTextColor={colors.textMuted}
+                        value={assignedAdvisor}
+                        onChangeText={setAssignedAdvisor}
+                        autoCapitalize="words"
+                      />
+                    </View>
 
-                {/* Vehicle Type (Optional single-select) */}
-                <View style={styles.remarksEditGroup}>
-                  <Text style={[styles.editSectionTitle, { color: colors.textSecondary }]}>VEHICLE TYPE (OPTIONAL):</Text>
-                  <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'nowrap' }}>
-                    {[
-                      { type: 'car' as const, label: 'CAR' },
-                      { type: 'suv' as const, label: 'SUV' },
-                      { type: 'lcv' as const, label: 'LCV' },
-                      { type: 'van' as const, label: 'VAN' },
-                      { type: 'hybrid' as const, label: 'HY' },
-                    ].map(item => {
-                      const isSelected = vehicleType === item.type;
-                      return (
+                    {/* Assigned Technician (Optional) */}
+                    <View style={styles.remarksEditGroup}>
+                      <Text style={[styles.editSectionTitle, { color: colors.textSecondary }]}>ASSIGNED TECHNICIAN (OPTIONAL):</Text>
+                      <TextInput
+                        style={[
+                          styles.textAreaInput,
+                          {
+                            backgroundColor: isDark ? 'rgba(0, 0, 0, 0.2)' : 'rgba(0, 0, 0, 0.04)',
+                            borderColor: colors.borderGlass,
+                            color: colors.textPrimary,
+                            height: 44,
+                            paddingVertical: 10,
+                          }
+                        ]}
+                        placeholder="e.g. Kasun, Nimal (leave blank to assign later)"
+                        placeholderTextColor={colors.textMuted}
+                        value={technicianName}
+                        onChangeText={setTechnicianName}
+                        autoCapitalize="words"
+                      />
+                    </View>
+
+                    {/* Vehicle Type (Optional single-select) */}
+                    <View style={styles.remarksEditGroup}>
+                      <Text style={[styles.editSectionTitle, { color: colors.textSecondary }]}>VEHICLE TYPE (OPTIONAL):</Text>
+                      <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'nowrap' }}>
+                        {[
+                          { type: 'car' as const, label: 'CAR' },
+                          { type: 'suv' as const, label: 'SUV' },
+                          { type: 'lcv' as const, label: 'LCV' },
+                          { type: 'van' as const, label: 'VAN' },
+                          { type: 'hybrid' as const, label: 'HY' },
+                        ].map(item => {
+                          const isSelected = vehicleType === item.type;
+                          return (
+                            <TouchableOpacity
+                              key={item.type}
+                              style={{
+                                flex: 1,
+                                minWidth: 0,
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                paddingVertical: 9,
+                                paddingHorizontal: 4,
+                                borderRadius: 10,
+                                borderWidth: 1,
+                                backgroundColor: isSelected ? colors.primaryDim : (isDark ? 'rgba(255, 255, 255, 0.02)' : 'rgba(0, 0, 0, 0.02)'),
+                                borderColor: isSelected ? colors.primary : colors.borderGlass,
+                                ...(Platform.OS === 'web' ? ({ cursor: 'pointer' } as any) : {}),
+                              }}
+                              onPress={() => setVehicleType(isSelected ? null : item.type)}
+                              activeOpacity={0.7}
+                            >
+                              {isSelected ? <CheckSquare size={13} color={colors.primary} /> : <Square size={13} color={colors.textMuted} />}
+                              <Text 
+                                numberOfLines={1}
+                                style={{ 
+                                  fontSize: 11, 
+                                  fontWeight: isSelected ? '800' : '600', 
+                                  color: isSelected ? colors.textPrimary : colors.textSecondary, 
+                                  marginLeft: 4 
+                                }}
+                              >
+                                {item.label}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    </View>
+
+                    {/* Additional Flags (Booking & Additional Repairs in one row) */}
+                    <View style={styles.remarksEditGroup}>
+                      <Text style={[styles.editSectionTitle, { color: colors.textSecondary }]}>ADDITIONAL (OPTIONAL):</Text>
+                      <View style={{ flexDirection: 'row', gap: 10 }}>
                         <TouchableOpacity
-                          key={item.type}
                           style={{
                             flex: 1,
                             minWidth: 0,
                             flexDirection: 'row',
                             alignItems: 'center',
                             justifyContent: 'center',
-                            paddingVertical: 9,
-                            paddingHorizontal: 4,
+                            gap: 8,
+                            paddingVertical: 10,
                             borderRadius: 10,
                             borderWidth: 1,
-                            backgroundColor: isSelected ? colors.primaryDim : (isDark ? 'rgba(255, 255, 255, 0.02)' : 'rgba(0, 0, 0, 0.02)'),
-                            borderColor: isSelected ? colors.primary : colors.borderGlass,
-                            ...(Platform.OS === 'web' ? ({ cursor: 'pointer' } as any) : {}),
+                            backgroundColor: isBooking ? colors.primaryDim : (isDark ? 'rgba(255, 255, 255, 0.02)' : 'rgba(0, 0, 0, 0.02)'),
+                            borderColor: isBooking ? colors.primary : colors.borderGlass,
                           }}
-                          onPress={() => setVehicleType(isSelected ? null : item.type)}
-                          activeOpacity={0.7}
+                          onPress={() => setIsBooking(!isBooking)}
                         >
-                          {isSelected ? <CheckSquare size={13} color={colors.primary} /> : <Square size={13} color={colors.textMuted} />}
-                          <Text 
-                            numberOfLines={1}
-                            style={{ 
-                              fontSize: 11, 
-                              fontWeight: isSelected ? '800' : '600', 
-                              color: isSelected ? colors.textPrimary : colors.textSecondary, 
-                              marginLeft: 4 
-                            }}
-                          >
-                            {item.label}
+                          {isBooking ? <CheckSquare size={16} color={colors.primary} /> : <Square size={16} color={colors.textMuted} />}
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: isBooking ? colors.textPrimary : colors.textSecondary }}>
+                            PRIOR BOOKING
                           </Text>
                         </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-                </View>
 
-                {/* Additional Flags (Booking & Additional Repairs in one row) */}
-                <View style={styles.remarksEditGroup}>
-                  <Text style={[styles.editSectionTitle, { color: colors.textSecondary }]}>ADDITIONAL (OPTIONAL):</Text>
-                  <View style={{ flexDirection: 'row', gap: 10 }}>
-                    <TouchableOpacity
-                      style={{
-                        flex: 1,
-                        minWidth: 0,
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: 8,
-                        paddingVertical: 10,
-                        borderRadius: 10,
-                        borderWidth: 1,
-                        backgroundColor: isBooking ? colors.primaryDim : (isDark ? 'rgba(255, 255, 255, 0.02)' : 'rgba(0, 0, 0, 0.02)'),
-                        borderColor: isBooking ? colors.primary : colors.borderGlass,
-                      }}
-                      onPress={() => setIsBooking(!isBooking)}
-                    >
-                      {isBooking ? <CheckSquare size={16} color={colors.primary} /> : <Square size={16} color={colors.textMuted} />}
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: isBooking ? colors.textPrimary : colors.textSecondary }}>
-                        PRIOR BOOKING
-                      </Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      style={{
-                        flex: 1,
-                        minWidth: 0,
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: 8,
-                        paddingVertical: 10,
-                        borderRadius: 10,
-                        borderWidth: 1,
-                        backgroundColor: hasAdditionalRepairs ? colors.warningDim : (isDark ? 'rgba(255, 255, 255, 0.02)' : 'rgba(0, 0, 0, 0.02)'),
-                        borderColor: hasAdditionalRepairs ? colors.warning : colors.borderGlass,
-                      }}
-                      onPress={() => setHasAdditionalRepairs(!hasAdditionalRepairs)}
-                    >
-                      {hasAdditionalRepairs ? <CheckSquare size={16} color={colors.warning} /> : <Square size={16} color={colors.textMuted} />}
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: hasAdditionalRepairs ? colors.textPrimary : colors.textSecondary }}>
-                        ADDITIONAL REPAIRS
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
+                        {!selectedVehicle.is_finished && (
+                          <TouchableOpacity
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: 8,
+                              paddingVertical: 10,
+                              borderRadius: 10,
+                              borderWidth: 1,
+                              backgroundColor: hasAdditionalRepairs ? colors.warningDim : (isDark ? 'rgba(255, 255, 255, 0.02)' : 'rgba(0, 0, 0, 0.02)'),
+                              borderColor: hasAdditionalRepairs ? colors.warning : colors.borderGlass,
+                            }}
+                            onPress={() => setHasAdditionalRepairs(!hasAdditionalRepairs)}
+                          >
+                            {hasAdditionalRepairs ? <CheckSquare size={16} color={colors.warning} /> : <Square size={16} color={colors.textMuted} />}
+                            <Text style={{ fontSize: 12, fontWeight: '700', color: hasAdditionalRepairs ? colors.textPrimary : colors.textSecondary }}>
+                              ADDITIONAL REPAIRS
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    </View>
+                  </>
+                )}
 
                 {/* Remarks Section — Edit Mode (Advisors, Workshop Manager, Foremen, Master Access) */}
                 {canEditRemarks && (

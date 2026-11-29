@@ -1,8 +1,15 @@
-import React, { createContext, useContext, useState, useCallback, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useCallback, useMemo, useRef, useEffect, ReactNode } from 'react';
 import { hapticService } from '../lib/haptics';
 import { safeStorage } from '../lib/supabase';
 
 export type WorkshopMode = 'general' | 'repairs';
+
+export interface ToastMessage {
+  id: number;
+  type: 'error' | 'warning' | 'info' | 'success';
+  title: string;
+  message: string;
+}
 
 export interface VehicleNoteModalData {
   vehicleNo: string;
@@ -46,6 +53,11 @@ export interface UIContextType {
   showVehicleNotes: (data: VehicleNoteModalData) => void;
   hideVehicleNotes: () => void;
 
+  // In-app Toast Notifications (replaces native browser/OS popups)
+  toast: ToastMessage | null;
+  showToast: (title: string, message: string, type?: ToastMessage['type']) => void;
+  dismissToast: () => void;
+
   // Backwards compatibility aliases
   urgentModalData: VehicleNoteModalData | null;
   showUrgentNote: (vehicleNo: string, note?: string | null) => void;
@@ -84,6 +96,36 @@ export const UIProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
 
   const [showMyVehiclesOnly, setShowMyVehiclesOnly] = useState<boolean>(false);
   const [vehicleNoteModalData, setVehicleNoteModalData] = useState<VehicleNoteModalData | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
+  }, []);
+
+  const showToast = useCallback(
+    (title: string, message: string, type: ToastMessage['type'] = 'error') => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+      setToast({ id: Date.now(), type, title, message });
+      toastTimerRef.current = setTimeout(() => {
+        setToast(null);
+        toastTimerRef.current = null;
+      }, 4500);
+    },
+    []
+  );
 
   const triggerReportsRefresh = useCallback(() => {
     setReportsRefreshTrigger(prev => prev + 1);
@@ -106,35 +148,61 @@ export const UIProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     hideVehicleNotes();
   }, [hideVehicleNotes]);
 
+  const value = useMemo<UIContextType>(
+    () => ({
+      isAddModalOpen,
+      setIsAddModalOpen,
+      isConfigModalOpen,
+      setIsConfigModalOpen,
+      isReportsModalOpen,
+      setIsReportsModalOpen,
+      activeReportsTab,
+      setActiveReportsTab,
+      isCalculationInfoOpen,
+      setIsCalculationInfoOpen,
+      reportsRefreshTrigger,
+      triggerReportsRefresh,
+      searchQuery,
+      setSearchQuery,
+      workshopMode,
+      setWorkshopMode,
+      showMyVehiclesOnly,
+      setShowMyVehiclesOnly,
+      vehicleNoteModalData,
+      showVehicleNotes,
+      hideVehicleNotes,
+      toast,
+      showToast,
+      dismissToast,
+      urgentModalData: vehicleNoteModalData,
+      showUrgentNote,
+      hideUrgentNote,
+    }),
+    [
+      isAddModalOpen,
+      isConfigModalOpen,
+      isReportsModalOpen,
+      activeReportsTab,
+      isCalculationInfoOpen,
+      reportsRefreshTrigger,
+      triggerReportsRefresh,
+      searchQuery,
+      workshopMode,
+      setWorkshopMode,
+      showMyVehiclesOnly,
+      vehicleNoteModalData,
+      showVehicleNotes,
+      hideVehicleNotes,
+      toast,
+      showToast,
+      dismissToast,
+      showUrgentNote,
+      hideUrgentNote,
+    ]
+  );
+
   return (
-    <UIContext.Provider
-      value={{
-        isAddModalOpen,
-        setIsAddModalOpen,
-        isConfigModalOpen,
-        setIsConfigModalOpen,
-        isReportsModalOpen,
-        setIsReportsModalOpen,
-        activeReportsTab,
-        setActiveReportsTab,
-        isCalculationInfoOpen,
-        setIsCalculationInfoOpen,
-        reportsRefreshTrigger,
-        triggerReportsRefresh,
-        searchQuery,
-        setSearchQuery,
-        workshopMode,
-        setWorkshopMode,
-        showMyVehiclesOnly,
-        setShowMyVehiclesOnly,
-        vehicleNoteModalData,
-        showVehicleNotes,
-        hideVehicleNotes,
-        urgentModalData: vehicleNoteModalData,
-        showUrgentNote,
-        hideUrgentNote,
-      }}
-    >
+    <UIContext.Provider value={value}>
       {children}
     </UIContext.Provider>
   );

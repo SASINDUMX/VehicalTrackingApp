@@ -1,6 +1,7 @@
 import React from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, TextInput, Platform } from 'react-native';
-import { useVehicles } from '../../context/VehicleContext';
+import { View, Text, TouchableOpacity, StyleSheet, TextInput, Platform, useWindowDimensions } from 'react-native';
+import { useVehicleState } from '../../context/VehicleContext';
+import { useUI } from '../../context/UIContext';
 import { usePermissions } from '../../hooks/usePermissions';
 import { Search, X, Plus, Bookmark, Zap, Wrench } from 'lucide-react-native';
 import { useTheme } from '../../context/ThemeContext';
@@ -9,6 +10,9 @@ import { APP_TERMINOLOGY } from '../../constants/terminology';
 import { matchesVehicleSearch } from '../../utils/searchUtils';
 
 export const SearchBarRow: React.FC = () => {
+  const { width } = useWindowDimensions();
+  const isCompact = width < 640;
+  const { vehicles, activeTab } = useVehicleState();
   const {
     searchQuery,
     setSearchQuery,
@@ -17,9 +21,7 @@ export const SearchBarRow: React.FC = () => {
     showMyVehiclesOnly,
     setShowMyVehiclesOnly,
     setIsAddModalOpen,
-    activeTab,
-    vehicles,
-  } = useVehicles();
+  } = useUI();
   const { canAddVehicle } = usePermissions();
   const { colors, isDark } = useTheme();
   const { isPinned } = usePinnedVehicles();
@@ -64,10 +66,15 @@ export const SearchBarRow: React.FC = () => {
   }, [vehicles, activeTab, showMyVehiclesOnly, isPinned, localSearch, workshopMode]);
 
   return (
-    <View style={[styles.topSearchContainer, { backgroundColor: colors.background, borderBottomColor: colors.borderGlass }]}>
-      <View style={styles.searchBarRow}>
+    <View style={[
+      styles.topSearchContainer,
+      isCompact && styles.topSearchContainerCompact,
+      { backgroundColor: colors.background, borderBottomColor: colors.borderGlass },
+    ]}>
+      <View style={[styles.searchBarRow, isCompact && styles.searchBarRowCompact]}>
         <View style={[
           styles.searchBoxContainer,
+          isCompact && styles.searchBoxContainerCompact,
           {
             backgroundColor: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)',
             borderColor: colors.primaryBorder
@@ -176,10 +183,17 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 16,
   },
+  topSearchContainerCompact: {
+    paddingHorizontal: 12,
+  },
   searchBarRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  searchBarRowCompact: {
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
   },
   searchBoxContainer: {
     flex: 1,
@@ -191,6 +205,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     minWidth: 0,
     borderWidth: 1,
+  },
+  searchBoxContainerCompact: {
+    flexBasis: '100%',
+    flexGrow: 0,
+    width: '100%',
   },
   searchIconWrapper: {
     marginRight: 2,

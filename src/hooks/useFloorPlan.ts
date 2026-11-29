@@ -1,8 +1,10 @@
 import { useCallback, useMemo } from "react";
-import { useVehicles } from "../context/VehicleContext";
+import { useVehicleState, useVehicleDispatch } from "../context/VehicleContext";
+import { useUI } from "../context/UIContext";
 import { usePermissions } from "./usePermissions";
+import { usePinnedVehicles } from "./usePinnedVehicles";
 import { useTheme } from "../context/ThemeContext";
-import { BayZone } from "../types/vehicle";
+import { BayZone, Vehicle } from "../types/vehicle";
 import { Wrench, Droplets, Navigation, CheckCircle, Clock } from "lucide-react-native";
 import { matchesVehicleSearch } from "../utils/searchUtils";
 import { sortWorkshopVehicles } from "../utils/vehicleUtils";
@@ -17,8 +19,11 @@ export interface BayItem {
 }
 
 export const useFloorPlan = () => {
-  const { vehicles, setSelectedVehicle, setIsAddModalOpen, isAddModalOpen, isLoading, searchQuery, showMyVehiclesOnly, workshopMode } = useVehicles();
+  const { vehicles, isLoading } = useVehicleState();
+  const { setSelectedVehicle } = useVehicleDispatch();
+  const { setIsAddModalOpen, isAddModalOpen, searchQuery, showMyVehiclesOnly, workshopMode } = useUI();
   const { canAddVehicle } = usePermissions();
+  const { isPinned } = usePinnedVehicles();
   const { colors } = useTheme();
 
   const bays: BayItem[] = useMemo(() => [
@@ -29,9 +34,9 @@ export const useFloorPlan = () => {
     { id: "inspection", name: APP_TERMINOLOGY.stations.inspection.name, code: APP_TERMINOLOGY.stations.inspection.code, icon: CheckCircle, color: colors.bayInspection },
   ], [colors]);
 
-  // Single-pass memoized zone grouping (prevents re-filtering and re-sorting 4x per render)
-  const vehiclesByZone = useMemo(() => {
-    const map = new Map<BayZone, import('../types/vehicle').Vehicle[]>();
+  // Single-pass memoized filtering and sorting per bay (avoids re-filtering and re-sorting in FloorPlan2D)
+  const { vehiclesByZone, totalMatchingVehicles, totalVisiblePinned } = useMemo(() => {
+    const map = new Map<BayZone, Vehicle[]>();
     const q = searchQuery.toLowerCase().trim();
     const hasSearch = q.length > 0;
 
@@ -45,33 +50,27 @@ export const useFloorPlan = () => {
       return matchesVehicleSearch(v.vehicle_no, searchQuery) || tech.includes(q);
     });
 
+    let visiblePinned = 0;
     (['waiting', 'workshop', 'hoist', 'alignment', 'inspection'] as BayZone[]).forEach(z => {
       const bayList = filtered.filter(v => v.current_zone === z);
-      map.set(z, sortWorkshopVehicles(bayList, undefined, workshopMode));
+      const visibleList = showMyVehiclesOnly ? bayList.filter(v => isPinned(v.id)) : bayList;
+      visiblePinned += visibleList.length;
+      map.set(z, sortWorkshopVehicles(visibleList, isPinned, workshopMode));
     });
 
-    return map;
-  }, [vehicles, searchQuery, workshopMode]);
+    return {
+      vehiclesByZone: map,
+      totalMatchingVehicles: filtered.length,
+      totalVisiblePinned: visiblePinned,
+    };
+  }, [vehicles, searchQuery, workshopMode, showMyVehiclesOnly, isPinned]);
 
-  const getVehiclesInZone = useCallback((zoneId: BayZone, isPinnedFn?: (id: string) => boolean) => {
-    const list = vehiclesByZone.get(zoneId) || [];
-    if (!isPinnedFn) return list;
-    return sortWorkshopVehicles(list, isPinnedFn, workshopMode);
-  }, [vehiclesByZone, workshopMode]);
+  const getVehiclesInZone = useCallback(
+    (zoneId: BayZone) => vehiclesByZone.get(zoneId) || [],
+    [vehiclesByZone]
+  );
 
   const isSearchActive = searchQuery.trim() !== "";
-
-  const totalMatchingVehicles = useMemo(() => {
-    return vehicles.filter(v => {
-      if (v.is_finished) return false;
-      const isRepairs = Boolean(v.has_additional_repairs);
-      if (workshopMode === 'general' && isRepairs) return false;
-      if (workshopMode === 'repairs' && !isRepairs) return false;
-      const tech = (v.assigned_tech || '').toLowerCase();
-      const q = searchQuery.toLowerCase().trim();
-      return matchesVehicleSearch(v.vehicle_no, searchQuery) || tech.includes(q);
-    }).length;
-  }, [vehicles, searchQuery, workshopMode]);
 
   return {
     bays,
@@ -82,6 +81,7 @@ export const useFloorPlan = () => {
     workshopMode,
     isSearchActive,
     totalMatchingVehicles,
+    totalVisiblePinned,
     canAddVehicle,
     isAddModalOpen,
     setSelectedVehicle,

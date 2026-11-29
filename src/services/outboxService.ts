@@ -1,11 +1,11 @@
 import { safeStorage } from '../lib/supabase';
 import { vehicleService } from './vehicleService';
+import { TaskType } from '../types/vehicle';
 
 export type OutboxMutationType =
   | 'START_STAGE_WORK'
   | 'TOGGLE_TASK'
   | 'TRANSFER_ZONE'
-  | 'TOGGLE_PAUSE'
   | 'TRANSFER_TO_REPAIRS'
   | 'UPDATE_PLATE'
   | 'UPDATE_JOB_ORDER'
@@ -16,12 +16,35 @@ export interface OutboxMutation {
   type: OutboxMutationType;
   payload: any;
   branchId: string;
+  userId?: string;
   createdAt: string;
   retryCount: number;
   status: 'pending' | 'syncing' | 'failed';
 }
 
-type OutboxListener = (pendingCount: number, isSyncing: boolean) => void;
+export interface OutboxScopeFilter {
+  branchId?: string;
+  userId?: string;
+}
+
+const isTransientNetworkError = (err: unknown): boolean => {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { status?: number; code?: string; message?: string };
+  if (typeof e.status === 'number' && e.status >= 400 && e.status < 500) return false;
+  if (typeof e.code === 'string' && /^(42|23|22|PGRST)/.test(e.code)) return false;
+  const msg = (e.message || String(err)).toLowerCase();
+  return (
+    msg.includes('network') ||
+    msg.includes('fetch') ||
+    msg.includes('offline') ||
+    msg.includes('timeout') ||
+    msg.includes('abort') ||
+    msg.includes('connection')
+  );
+};
+
+type OutboxListener = (pendingCount: number, isSyncing: boolean, failedCount: number) => void;
 
 class OutboxService {
   private static readonly STORAGE_KEY = 'um_offline_outbox';
@@ -64,9 +87,10 @@ class OutboxService {
 
   private notify() {
     const pendingCount = this.getPendingCount();
+    const failedCount = this.getFailedCount();
     this.listeners.forEach(listener => {
       try {
-        listener(pendingCount, this.isDraining);
+        listener(pendingCount, this.isDraining, failedCount);
       } catch {
         /* ignore callback errors */
       }
@@ -75,14 +99,27 @@ class OutboxService {
 
   public subscribe(listener: OutboxListener): () => void {
     this.listeners.add(listener);
-    listener(this.getPendingCount(), this.isDraining);
+    listener(this.getPendingCount(), this.isDraining, this.getFailedCount());
     return () => {
       this.listeners.delete(listener);
     };
   }
 
-  public getPendingCount(): number {
-    return this.queue.filter(m => m.status === 'pending' || m.status === 'syncing').length;
+  private matchesScope(mutation: OutboxMutation, filter?: OutboxScopeFilter): boolean {
+    if (!filter) return true;
+    if (filter.branchId && mutation.branchId !== filter.branchId) return false;
+    if (filter.userId && mutation.userId && mutation.userId !== filter.userId) return false;
+    return true;
+  }
+
+  public getPendingCount(filter?: OutboxScopeFilter): number {
+    return this.queue.filter(
+      m => (m.status === 'pending' || m.status === 'syncing') && this.matchesScope(m, filter)
+    ).length;
+  }
+
+  public getFailedCount(filter?: OutboxScopeFilter): number {
+    return this.queue.filter(m => m.status === 'failed' && this.matchesScope(m, filter)).length;
   }
 
   public getQueue(): readonly OutboxMutation[] {
@@ -95,13 +132,15 @@ class OutboxService {
   public enqueue(
     type: OutboxMutationType,
     payload: any,
-    branchId: string
+    branchId: string,
+    userId?: string
   ): OutboxMutation {
     const mutation: OutboxMutation = {
       id: `outbox-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       type,
       payload,
       branchId,
+      userId,
       createdAt: new Date().toISOString(),
       retryCount: 0,
       status: 'pending',
@@ -109,9 +148,16 @@ class OutboxService {
 
     // Deduplication / Coalescing for frequent single-property updates:
     if (type === 'TOGGLE_TASK') {
-      // If the same task is already in queue, supersede it with the latest state
       const existingIdx = this.queue.findIndex(
-        m => m.type === 'TOGGLE_TASK' && m.payload.taskId === payload.taskId && m.status === 'pending'
+        m =>
+          m.type === 'TOGGLE_TASK' &&
+          m.status === 'pending' &&
+          m.branchId === branchId &&
+          (!userId || !m.userId || m.userId === userId) &&
+          (m.payload.taskId === payload.taskId ||
+            (payload.fallback &&
+              m.payload.fallback?.vehicleId === payload.fallback.vehicleId &&
+              m.payload.fallback?.taskType === payload.fallback.taskType))
       );
       if (existingIdx !== -1) {
         this.queue[existingIdx] = mutation;
@@ -120,7 +166,12 @@ class OutboxService {
       }
     } else if (type === 'UPDATE_PLATE') {
       const existingIdx = this.queue.findIndex(
-        m => m.type === 'UPDATE_PLATE' && m.payload.vehicleId === payload.vehicleId && m.status === 'pending'
+        m =>
+          m.type === 'UPDATE_PLATE' &&
+          m.payload.vehicleId === payload.vehicleId &&
+          m.status === 'pending' &&
+          m.branchId === branchId &&
+          (!userId || !m.userId || m.userId === userId)
       );
       if (existingIdx !== -1) {
         this.queue[existingIdx] = mutation;
@@ -135,11 +186,13 @@ class OutboxService {
   }
 
   /**
-   * Drain the queue in FIFO order, executing against vehicleService
+   * Drain the queue in FIFO order, executing against vehicleService.
+   * Scoped optionally by userId/branchId; permanent non-network errors are marked failed
+   * without blocking unrelated pending items behind them.
    */
-  public async drainQueue(): Promise<{ successCount: number; failureCount: number }> {
+  public async drainQueue(filter?: OutboxScopeFilter): Promise<{ successCount: number; failureCount: number }> {
     if (this.isDraining) return { successCount: 0, failureCount: 0 };
-    if (this.getPendingCount() === 0) return { successCount: 0, failureCount: 0 };
+    if (this.getPendingCount(filter) === 0) return { successCount: 0, failureCount: 0 };
 
     this.isDraining = true;
     this.notify();
@@ -148,8 +201,7 @@ class OutboxService {
     let failureCount = 0;
 
     try {
-      // Snapshot pending queue in FIFO order
-      const pendingItems = this.queue.filter(m => m.status === 'pending');
+      const pendingItems = this.queue.filter(m => m.status === 'pending' && this.matchesScope(m, filter));
 
       for (const mutation of pendingItems) {
         mutation.status = 'syncing';
@@ -157,21 +209,25 @@ class OutboxService {
 
         try {
           await this.executeMutation(mutation);
-          // Success: remove from queue
           this.queue = this.queue.filter(m => m.id !== mutation.id);
           successCount++;
           this.persist();
         } catch (err) {
           console.warn(`[outboxService] Failed to replay mutation ${mutation.id}:`, err);
-          mutation.retryCount++;
-          if (mutation.retryCount >= OutboxService.MAX_RETRIES) {
+          if (!isTransientNetworkError(err)) {
+            // Permanent client/authorization/constraint error: quarantine this item and continue others
+            mutation.retryCount = OutboxService.MAX_RETRIES;
             mutation.status = 'failed';
-          } else {
-            mutation.status = 'pending';
+            failureCount++;
+            this.persist();
+            continue;
           }
+
+          mutation.retryCount++;
+          mutation.status = mutation.retryCount >= OutboxService.MAX_RETRIES ? 'failed' : 'pending';
           failureCount++;
           this.persist();
-          // On network failure during drain, stop immediately to maintain FIFO order
+          // Transient offline failure: pause FIFO replay until network recovers
           break;
         }
       }
@@ -193,7 +249,12 @@ class OutboxService {
         break;
 
       case 'TOGGLE_TASK':
-        await vehicleService.toggleTask(payload.taskId, payload.nextCompleted, payload.completedBy);
+        await vehicleService.toggleTask(
+          payload.taskId,
+          payload.nextCompleted,
+          payload.completedBy,
+          payload.fallback as { vehicleId: string; taskType: TaskType } | undefined
+        );
         break;
 
       case 'TRANSFER_ZONE':
@@ -209,10 +270,6 @@ class OutboxService {
           undefined,
           payload.movedBy
         );
-        break;
-
-      case 'TOGGLE_PAUSE':
-        await vehicleService.togglePauseVehicle(payload.vehicleId, payload.isPaused, payload.reason);
         break;
 
       case 'TRANSFER_TO_REPAIRS':
@@ -248,6 +305,32 @@ class OutboxService {
       default:
         console.warn('[outboxService] Unknown mutation type:', type);
     }
+  }
+
+  /**
+   * Re-queues failed mutations back to 'pending' and drains immediately.
+   */
+  public async retryFailed(filter?: OutboxScopeFilter): Promise<{ successCount: number; failureCount: number }> {
+    let changed = false;
+    this.queue = this.queue.map(m => {
+      if (m.status === 'failed' && this.matchesScope(m, filter)) {
+        changed = true;
+        return { ...m, status: 'pending', retryCount: 0 };
+      }
+      return m;
+    });
+    if (changed) {
+      this.persist();
+    }
+    return this.drainQueue(filter);
+  }
+
+  /**
+   * Discards permanently failed mutations while preserving pending ones.
+   */
+  public discardFailed(filter?: OutboxScopeFilter) {
+    this.queue = this.queue.filter(m => !(m.status === 'failed' && this.matchesScope(m, filter)));
+    this.persist();
   }
 
   /**

@@ -1,5 +1,6 @@
 import { useState, useMemo } from "react";
-import { useVehicles } from "../context/VehicleContext";
+import { useVehicleState, useVehicleDispatch } from "../context/VehicleContext";
+import { useUI } from "../context/UIContext";
 import { usePermissions } from "./usePermissions";
 import { BayZone, TaskType } from "../types/vehicle";
 import { matchesVehicleSearch } from "../utils/searchUtils";
@@ -14,7 +15,9 @@ export interface PendingTransfer {
 }
 
 export const useTechnicianStation = () => {
-  const { vehicles, activeTab, toggleTaskCompletion, transferVehicleZone, startStageWork, isLoading, searchQuery, showMyVehiclesOnly, setSelectedVehicle, workshopMode } = useVehicles();
+  const { vehicles, activeTab, isLoading } = useVehicleState();
+  const { toggleTaskCompletion, transferVehicleZone, startStageWork, setSelectedVehicle } = useVehicleDispatch();
+  const { searchQuery, showMyVehiclesOnly, workshopMode } = useUI();
   const { canMarkTaskDone, canTransferVehicle: globalCanTransfer, canStartWork, canManageBay, currentRole, displayName } = usePermissions();
 
   const activeBay: BayZone = (activeTab === 'hoist' || activeTab === 'alignment') ? activeTab : 'workshop';
