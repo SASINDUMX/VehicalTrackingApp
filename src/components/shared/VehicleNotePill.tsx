@@ -1,5 +1,5 @@
 import React from 'react';
-import { TouchableOpacity, StyleSheet } from 'react-native';
+import { TouchableOpacity } from 'react-native';
 import { StatusPill } from './StatusPill';
 import { useUI } from '../../context/UIContext';
 import { Vehicle } from '../../types/vehicle';

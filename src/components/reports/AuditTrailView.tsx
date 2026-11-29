@@ -9,7 +9,6 @@ import {
   Platform,
 } from 'react-native';
 import {
-  Shield,
   Search,
   Download,
   Calendar,
@@ -22,19 +21,19 @@ import {
   ChevronRight,
   AlertCircle,
   X,
-  Layers,
   CloudOff,
 } from 'lucide-react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../context/AuthContext';
 import { useUI } from '../../context/UIContext';
 import { auditService } from '../../services/auditService';
-import { AuditLogEntry, AuditActionType, AuditActionCategory } from '../../types/audit';
+import { AuditLogEntry, AuditActionCategory } from '../../types/audit';
 import { DateFilterPreset, getDatePresetRangeDescription } from '../../utils/reportExportUtils';
 import { getSriLankaTodayString, getSriLankaDateString, getSriLankaDayStartISO, getSriLankaDayEndISO } from '../../utils/workshopHoursUtils';
 import { LicensePlate } from '../shared/LicensePlate';
 import { EmptyStateCard } from '../shared/EmptyStateCard';
 import { ThemeDatePicker } from '../shared/ThemeDatePicker';
+import { ThemeColors } from '../../constants/theme';
 
 const AUDIT_PAGE_SIZE = 25;
 
@@ -57,8 +56,6 @@ const ACTION_CATEGORIES: { id: AuditActionCategory; label: string; iconLabel: st
   { id: 'completions', label: 'Completions', iconLabel: '✅' },
   { id: 'users', label: 'User Roles', iconLabel: '👤' },
 ];
-
-import { ThemeColors } from '../../constants/theme';
 
 const getActionConfig = (action: string, colors: ThemeColors) => {
   switch (action) {
@@ -277,21 +274,27 @@ export const AuditTrailView: React.FC = () => {
           </View>
 
           {/* Theme Date Pickers (From / To) */}
-          <View style={styles.datePickerRow}>
-            <ThemeDatePicker
-              label="FROM:"
-              value={customDate}
-              onChange={handleCustomDateChange}
-              maxDate={customEndDate || undefined}
-            />
+          {(() => {
+            const todayStr = getSriLankaTodayString();
+            return (
+              <View style={styles.datePickerRow}>
+                <ThemeDatePicker
+                  label="FROM:"
+                  value={customDate}
+                  onChange={handleCustomDateChange}
+                  maxDate={customEndDate && customEndDate < todayStr ? customEndDate : todayStr}
+                />
 
-            <ThemeDatePicker
-              label="TO:"
-              value={customEndDate}
-              onChange={handleCustomEndDateChange}
-              minDate={customDate || undefined}
-            />
-          </View>
+                <ThemeDatePicker
+                  label="TO:"
+                  value={customEndDate}
+                  onChange={handleCustomEndDateChange}
+                  minDate={customDate || undefined}
+                  maxDate={todayStr}
+                />
+              </View>
+            );
+          })()}
         </View>
 
         {/* Facility Filter Row */}
@@ -535,6 +538,45 @@ export const AuditTrailView: React.FC = () => {
                 {changeEntries.length > 0 ? (
                   <View style={styles.diffContainer}>
                     {changeEntries.map(([fieldKey, diff]) => {
+                      const isDiffObject =
+                        diff !== null &&
+                        typeof diff === 'object' &&
+                        ('old' in diff || 'new' in diff);
+
+                      if (!isDiffObject) {
+                        const scalarDisplay =
+                          diff === null || diff === undefined || String(diff) === ''
+                            ? '(empty)'
+                            : typeof diff === 'boolean'
+                            ? diff
+                              ? 'true'
+                              : 'false'
+                            : typeof diff === 'object'
+                            ? JSON.stringify(diff)
+                            : String(diff);
+
+                        return (
+                          <View
+                            key={fieldKey}
+                            style={[
+                              styles.diffRow,
+                              { backgroundColor: isDark ? 'rgba(0, 0, 0, 0.25)' : '#f8fafc', borderColor: colors.borderGlass },
+                            ]}
+                          >
+                            <Text style={[styles.diffKeyText, { color: colors.textSecondary }]}>
+                              {fieldKey.replace(/_/g, ' ').toUpperCase()}:
+                            </Text>
+                            <View style={styles.diffValuesBox}>
+                              <View style={[styles.valChip, styles.newValChip]}>
+                                <Text style={styles.newValText} numberOfLines={2}>
+                                  {scalarDisplay}
+                                </Text>
+                              </View>
+                            </View>
+                          </View>
+                        );
+                      }
+
                       const oldDisplay =
                         diff?.old === null || diff?.old === undefined || diff?.old === ''
                           ? '(empty)'

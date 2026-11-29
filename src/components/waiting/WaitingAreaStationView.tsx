@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useCallback } from 'react';
 import { View, Text, FlatList, TouchableOpacity, StyleSheet, Platform } from 'react-native';
-import { Clock, History, AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Sparkles, Navigation, Wrench } from 'lucide-react-native';
+import { Clock, History, AlertTriangle, CheckCircle2, Sparkles, Navigation, Wrench } from 'lucide-react-native';
 import { EmptyStateCard } from '../shared/EmptyStateCard';
 import { TransferConfirmModal } from '../shared/TransferConfirmModal';
 import { VehicleCardSkeleton } from '../shared/VehicleCardSkeleton';
@@ -8,7 +8,8 @@ import { VehicleCardHeader } from '../shared/VehicleCardHeader';
 import { VehicleProgressBar } from '../shared/VehicleProgressBar';
 import { sortWorkshopVehicles, calculateJobSheetProgress, deduplicateTasks } from '../../utils/vehicleUtils';
 import { matchesVehicleSearch } from '../../utils/searchUtils';
-import { useVehicles } from '../../context/VehicleContext';
+import { useVehicleState, useVehicleDispatch } from '../../context/VehicleContext';
+import { useUI } from '../../context/UIContext';
 import { usePermissions } from '../../hooks/usePermissions';
 import { usePinnedVehicles } from '../../hooks/usePinnedVehicles';
 import { Vehicle, BayZone } from '../../types/vehicle';
@@ -23,15 +24,9 @@ interface PendingTransferState {
 }
 
 export const WaitingAreaStationView: React.FC = React.memo(() => {
-  const {
-    vehicles,
-    isLoading,
-    searchQuery,
-    showMyVehiclesOnly,
-    transferVehicleZone,
-    finishVehicleJobSheet,
-    setSelectedVehicle,
-  } = useVehicles();
+  const { vehicles, isLoading } = useVehicleState();
+  const { transferVehicleZone, finishVehicleJobSheet, setSelectedVehicle } = useVehicleDispatch();
+  const { searchQuery, workshopMode, showMyVehiclesOnly } = useUI();
   const { colors, isDark } = useTheme();
   const { canTransferVehicle, canManageBay, isMasterAccess, canFinishJob, displayName } = usePermissions();
   const { togglePin, isPinned } = usePinnedVehicles();
@@ -54,18 +49,21 @@ export const WaitingAreaStationView: React.FC = React.memo(() => {
 
     return vehicles.filter(v => {
       if (v.current_zone !== 'waiting' || v.is_finished) return false;
+      const isRepairs = Boolean(v.has_additional_repairs);
+      if (workshopMode === 'general' && isRepairs) return false;
+      if (workshopMode === 'repairs' && !isRepairs) return false;
       if (!hasSearch) return true;
       const tech = (v.assigned_tech || '').toLowerCase();
       const advisor = (v.assigned_advisor || '').toLowerCase();
       return matchesVehicleSearch(v.vehicle_no, searchQuery) || tech.includes(q) || advisor.includes(q);
     });
-  }, [vehicles, searchQuery]);
+  }, [vehicles, searchQuery, workshopMode]);
 
-  // Sort: pinned vehicles if filter active, then urgent first, FIFO entry time
+  // Sort: pinned vehicles if filter active, then urgent first, FIFO entry time (or LIFO in repairs)
   const sortedWaitingVehicles = useMemo(() => {
     const filtered = showMyVehiclesOnly ? waitingVehicles.filter(v => isPinned(v.id)) : waitingVehicles;
-    return sortWorkshopVehicles(filtered, isPinned);
-  }, [waitingVehicles, showMyVehiclesOnly, isPinned]);
+    return sortWorkshopVehicles(filtered, isPinned, workshopMode);
+  }, [waitingVehicles, showMyVehiclesOnly, isPinned, workshopMode]);
 
   const handleRequestTransfer = useCallback((
     vehicleId: string,
@@ -163,11 +161,18 @@ export const WaitingAreaStationView: React.FC = React.memo(() => {
                 {visitCount > 1 ? `HOLDING YARD (VISIT #${visitCount})` : 'QUEUED IN HOLDING YARD'}
               </Text>
             </View>
-            {Boolean(vehicle.assigned_advisor) && (
-              <Text style={[styles.stagingAdvisorText, { color: colors.textMuted }]}>
-                Advisor: <Text style={{ color: colors.textPrimary, fontWeight: '700' }}>{vehicle.assigned_advisor}</Text>
-              </Text>
-            )}
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              {Boolean(vehicle.assigned_advisor) && (
+                <Text style={[styles.stagingAdvisorText, { color: colors.textMuted }]}>
+                  Advisor: <Text style={{ color: colors.textPrimary, fontWeight: '700' }}>{vehicle.assigned_advisor}</Text>
+                </Text>
+              )}
+              {Boolean(vehicle.technician_name) && (
+                <Text style={[styles.stagingAdvisorText, { color: colors.textMuted }]}>
+                  Tech: <Text style={{ color: colors.textPrimary, fontWeight: '700' }}>{vehicle.technician_name}</Text>
+                </Text>
+              )}
+            </View>
           </View>
 
           {/* Progress Bar */}
@@ -526,3 +531,5 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
 });
+
+WaitingAreaStationView.displayName = 'WaitingAreaStationView';

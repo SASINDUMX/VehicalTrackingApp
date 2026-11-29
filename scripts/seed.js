@@ -1,7 +1,24 @@
 const { createClient } = require('@supabase/supabase-js');
 
-const SUPABASE_URL = 'https://eeoyfrhmgarocecphcky.supabase.co';
-const SUPABASE_KEY = 'sb_publishable_vzDOgmi4OqS4ippWx0nSnw_iEepaSDA';
+// Safety-first test seed script: never hardcode production credentials or run unguarded
+const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL || '';
+const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
+const PROD_PROJECT_REF = 'eeoyfrhmgarocecphcky';
+
+if (!process.argv.includes('--confirm-test-seed')) {
+  console.error('❌ Refusing to run destructive seed without --confirm-test-seed flag.');
+  process.exit(1);
+}
+
+if (!SUPABASE_URL || !SUPABASE_KEY) {
+  console.error('❌ Missing EXPO_PUBLIC_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY/ANON_KEY environment variables.');
+  process.exit(1);
+}
+
+if (SUPABASE_URL.includes(PROD_PROJECT_REF)) {
+  console.error('❌ SECURITY BLOCK: scripts/seed.js cannot run against the Production Supabase project!');
+  process.exit(1);
+}
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 

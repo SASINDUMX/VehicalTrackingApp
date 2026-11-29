@@ -1,5 +1,7 @@
 export type BayZone = 'workshop' | 'hoist' | 'alignment' | 'inspection' | 'completed' | 'waiting';
 
+export type WorkshopMode = 'general' | 'repairs';
+
 export type UserRole = 
   | 'super_admin'
   | 'service_executive'
@@ -10,7 +12,7 @@ export type UserRole =
   | 'advisor'
   | 'viewer';
 
-export type ForemanSection = 'car' | 'suv' | 'lcv' | 'hoist' | 'alignment' | 'workshop' | 'general' | 'workshop_alignment';
+export type ForemanSection = 'car' | 'suv' | 'lcv' | 'hoist' | 'alignment' | 'workshop' | 'general' | 'workshop_alignment' | 'hybrid';
 
 export type NavigationTab = 'overview' | 'waiting' | 'workshop' | 'alignment' | 'hoist' | 'inspection';
 
@@ -60,7 +62,7 @@ export interface StageLog {
   is_dispatched?: boolean;
 }
 
-export type VehicleCategoryType = 'car' | 'suv' | 'lcv' | 'van';
+export type VehicleCategoryType = 'car' | 'suv' | 'lcv' | 'van' | 'hybrid';
 
 export interface Vehicle {
   id: string;

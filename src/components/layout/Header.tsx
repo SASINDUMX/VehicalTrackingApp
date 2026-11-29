@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Animated, Platform, Image, Easing } from 'react-native';
-import { useVehicles } from '../../context/VehicleContext';
+import { useVehicleState, useVehicleDispatch } from '../../context/VehicleContext';
+import { useUI } from '../../context/UIContext';
 import { useAuth } from '../../context/AuthContext';
 import { usePermissions } from '../../hooks/usePermissions';
 import { chimeService } from '../../lib/chime';
@@ -16,15 +17,22 @@ const appLogo = require('../../../assets/icon.png');
 
 export const Header: React.FC = () => {
   const {
+    isRealtimeConnected,
+    outboxPendingCount,
+    outboxFailedCount,
+    isOutboxSyncing,
+  } = useVehicleState();
+  const {
+    drainOutbox,
+    retryFailedOutbox,
+    discardFailedOutbox,
+    refreshVehicles,
+  } = useVehicleDispatch();
+  const {
     isReportsModalOpen,
     setIsReportsModalOpen,
     triggerReportsRefresh,
-    isRealtimeConnected,
-    outboxPendingCount,
-    isOutboxSyncing,
-    drainOutbox,
-    refreshVehicles,
-  } = useVehicles();
+  } = useUI();
   const { signOut, user, activeBranchId, activeBranchCode, activeBranchName, availableBranches, switchBranch } = useAuth();
   const { displayName, currentRole, section, canSwitchBranch } = usePermissions();
   const { themeMode, isDark, colors, setThemeMode, toggleTheme } = useTheme();
@@ -272,19 +280,28 @@ export const Header: React.FC = () => {
               />
             </Animated.View>
 
-            {/* Offline Pending Actions Badge */}
-            {outboxPendingCount > 0 && (
+            {/* Offline Pending / Failed Actions Badge */}
+            {(outboxPendingCount > 0 || outboxFailedCount > 0) && (
               <View
                 style={[
                   styles.syncBadge,
                   {
-                    backgroundColor: isOutboxSyncing ? colors.primary : colors.warning,
+                    backgroundColor:
+                      outboxFailedCount > 0 && outboxPendingCount === 0
+                        ? colors.danger
+                        : isOutboxSyncing
+                        ? colors.primary
+                        : colors.warning,
                     borderColor: isDark ? '#0f172a' : '#ffffff',
                   },
                 ]}
               >
                 <Text style={styles.syncBadgeText}>
-                  {outboxPendingCount > 99 ? '99+' : outboxPendingCount}
+                  {outboxPendingCount > 0
+                    ? outboxPendingCount > 99
+                      ? '99+'
+                      : outboxPendingCount
+                    : '!'}
                 </Text>
               </View>
             )}
@@ -346,8 +363,11 @@ export const Header: React.FC = () => {
             isReportsModalOpen={isReportsModalOpen}
             onToggleReports={() => setIsReportsModalOpen(!isReportsModalOpen)}
             outboxPendingCount={outboxPendingCount}
+            outboxFailedCount={outboxFailedCount}
             isOutboxSyncing={isOutboxSyncing}
             onDrainOutbox={drainOutbox}
+            onRetryFailedOutbox={retryFailedOutbox}
+            onDiscardFailedOutbox={discardFailedOutbox}
             onSignOut={() => {
               setIsMenuOpen(false);
               signOut();

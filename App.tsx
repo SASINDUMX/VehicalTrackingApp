@@ -1,8 +1,8 @@
 import React, { useEffect } from 'react';
 import { StyleSheet, View, Text, SafeAreaView, StatusBar, Platform, ActivityIndicator, Animated, Easing } from 'react-native';
 import { AuthProvider, useAuth } from './src/context/AuthContext';
-import { VehicleProvider, useVehicles } from './src/context/VehicleContext';
-import { UIProvider } from './src/context/UIContext';
+import { useVehicleState, useVehicleDispatch, VehicleProvider } from './src/context/VehicleContext';
+import { UIProvider, useUI } from './src/context/UIContext';
 import { LoginScreen } from './src/components/auth/LoginScreen';
 import { TrialExpiredScreen } from './src/components/auth/TrialExpiredScreen';
 import { Header } from './src/components/layout/Header';
@@ -16,8 +16,9 @@ import { AddVehicleModal } from './src/components/supervisor/AddVehicleModal';
 import { VehicleDetailsModal } from './src/components/shared/VehicleDetailsModal';
 import { ServiceReportsModal } from './src/components/reports/ServiceReportsModal';
 import { VehicleNoteModal } from './src/components/shared/VehicleNoteModal';
+import { ToastBanner } from './src/components/shared/ToastBanner';
 import { ErrorBoundary } from './src/components/shared/ErrorBoundary';
-import { UserRole, NavigationTab } from './src/types/vehicle';
+import { NavigationTab } from './src/types/vehicle';
 
 import { ThemeProvider, useTheme } from './src/context/ThemeContext';
 
@@ -56,7 +57,9 @@ const TabTransitionWrapper: React.FC<{ activeKey: string; children: React.ReactN
 
 const AppContent: React.FC = () => {
   const { userProfile } = useAuth();
-  const { activeTab, setActiveTab, setCurrentRole, isReportsModalOpen, setIsReportsModalOpen, vehicleNoteModalData, hideVehicleNotes } = useVehicles();
+  const { activeTab } = useVehicleState();
+  const { setActiveTab, setCurrentRole } = useVehicleDispatch();
+  const { isReportsModalOpen, setIsReportsModalOpen, vehicleNoteModalData, hideVehicleNotes } = useUI();
   const { colors, isDark } = useTheme();
   const [touchStart, setTouchStart] = React.useState<{ x: number; y: number } | null>(null);
 
@@ -186,6 +189,7 @@ const AppContent: React.FC = () => {
           remarks={vehicleNoteModalData?.remarks}
           onClose={hideVehicleNotes}
         />
+        <ToastBanner />
       </View>
     </SafeAreaView>
   );

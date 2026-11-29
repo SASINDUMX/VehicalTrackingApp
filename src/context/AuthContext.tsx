@@ -32,6 +32,8 @@ interface AuthContextType {
   userProfile: UserProfile | null;
   isAuthenticated: boolean;
   isAuthLoading: boolean;
+  evictionMessage: string | null;
+  clearEvictionMessage: () => void;
   trialInfo: TrialInfo;
   // Active branch (may differ from profile.branch_id for AGM/Manager who switch)
   activeBranchId: string;
@@ -62,7 +64,7 @@ const getCachedProfile = (): UserProfile | null => {
       const stored = window.localStorage.getItem(CACHED_PROFILE_KEY);
       if (stored) return JSON.parse(stored);
     }
-  } catch (_) {}
+  } catch { /* ignore */ }
   return null;
 };
 
@@ -75,7 +77,7 @@ const setCachedProfile = (profile: UserProfile | null) => {
         window.localStorage.removeItem(CACHED_PROFILE_KEY);
       }
     }
-  } catch (_) {}
+  } catch { /* ignore */ }
 };
 
 const profileMemoryCache = new Map<string, UserProfile>();
@@ -90,7 +92,7 @@ const getDeviceSessionToken = (): string => {
       const localVal = window.localStorage?.getItem(DEVICE_SESSION_KEY);
       if (localVal) return localVal;
     }
-  } catch (_) {}
+  } catch { /* ignore */ }
   return '';
 };
 
@@ -101,7 +103,7 @@ const rotateDeviceSessionToken = (): string => {
       window.sessionStorage?.setItem(DEVICE_SESSION_KEY, token);
       window.localStorage?.setItem(DEVICE_SESSION_KEY, token);
     }
-  } catch (_) {}
+  } catch { /* ignore */ }
   return token;
 };
 
@@ -111,7 +113,16 @@ const setDeviceSessionToken = (token: string) => {
       window.sessionStorage?.setItem(DEVICE_SESSION_KEY, token);
       window.localStorage?.setItem(DEVICE_SESSION_KEY, token);
     }
-  } catch (_) {}
+  } catch { /* ignore */ }
+};
+
+const getSharedDeviceSessionToken = (): string => {
+  try {
+    if (typeof window !== 'undefined') {
+      return window.localStorage?.getItem(DEVICE_SESSION_KEY) || '';
+    }
+  } catch { /* ignore */ }
+  return '';
 };
 
 const clearDeviceSessionToken = () => {
@@ -120,15 +131,20 @@ const clearDeviceSessionToken = () => {
       window.sessionStorage?.removeItem(DEVICE_SESSION_KEY);
       window.localStorage?.removeItem(DEVICE_SESSION_KEY);
     }
-  } catch (_) {}
+  } catch { /* ignore */ }
 };
 
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<any | null>(null);
   const [userProfile, setUserProfileState] = useState<UserProfile | null>(() => getCachedProfile());
   const [isAuthLoading, setIsAuthLoading] = useState<boolean>(true);
+  const [evictionMessage, setEvictionMessage] = useState<string | null>(null);
   const currentSessionTokenRef = useRef<string | null>(null);
   const isEvictingRef = useRef<boolean>(false);
+
+  const clearEvictionMessage = useCallback(() => {
+    setEvictionMessage(null);
+  }, []);
 
   const setUserProfile = useCallback((profile: UserProfile | null) => {
     setUserProfileState(profile);
@@ -144,6 +160,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   // In-flight request deduplication map to collapse simultaneous calls into 1 network roundtrip
   const inFlightProfileRef = useRef<Map<string, Promise<UserProfile | null>>>(new Map());
+  const isSigningInRef = useRef<boolean>(false);
 
   // Fetch all active workplaces once (used to populate branch switcher)
   // Uses select('*') so PostgREST dynamically adapts without throwing 400 errors if optional columns are absent
@@ -219,15 +236,36 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       setUserProfile(null);
       setActiveBranchId('orugodawatta_sec5');
       profileMemoryCache.clear();
+      inFlightProfileRef.current.clear();
       currentSessionTokenRef.current = null;
       clearDeviceSessionToken();
       if (typeof window !== 'undefined' && window.localStorage) {
-        // Purge any lingering supabase auth keys from storage
-        Object.keys(window.localStorage).forEach(key => {
-          if (key.startsWith('sb-') || key.includes('auth-token')) {
-            window.localStorage.removeItem(key);
+        // Scope localStorage cleanup to this project's Supabase auth token prefix
+        let sbPrefix: string | null = null;
+        try {
+          const url = process.env.EXPO_PUBLIC_SUPABASE_URL;
+          if (url) {
+            const host = new URL(url).hostname;
+            if (host.endsWith('.supabase.co')) {
+              sbPrefix = `sb-${host.split('.')[0]}-`;
+            }
           }
-        });
+        } catch {
+          sbPrefix = null;
+        }
+        if (typeof window !== 'undefined' && window.localStorage) {
+          try {
+            Object.keys(window.localStorage).forEach(key => {
+              if (
+                (sbPrefix && key.startsWith(sbPrefix)) ||
+                key.startsWith('um_cached_vehicles') ||
+                key.startsWith('um_pins_')
+              ) {
+                window.localStorage.removeItem(key);
+              }
+            });
+          } catch { /* ignore Safari private mode cleanup errors */ }
+        }
       }
     }
   }, [setUserProfile]);
@@ -237,9 +275,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     isEvictingRef.current = true;
     try {
       console.warn('[AuthContext] Evicting session:', reasonMessage);
-      if (Platform.OS === 'web' && typeof window !== 'undefined') {
-        window.alert(reasonMessage);
-      }
+      setEvictionMessage(reasonMessage);
       await signOut();
     } finally {
       isEvictingRef.current = false;
@@ -323,7 +359,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
                 currentSessionTokenRef.current = freshToken;
                 try {
                   await client.rpc('register_active_session', { p_token: freshToken });
-                } catch (_) {
+                } catch {
                   await client.from('user_profiles').update({ active_session_token: freshToken }).eq('id', session.user.id);
                 }
               }
@@ -346,23 +382,38 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         }
       });
 
-    // Listen for auth changes
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
+    // Listen for auth changes without awaiting Supabase calls inside the GoTrue lock
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (!isMounted) return;
       if (event === 'SIGNED_IN' && session?.user) {
-        setUser(session.user);
-        fetchWorkplaces();
-        const profile = await fetchProfile(session.user.id);
-        if (isMounted) {
-          setUserProfile(profile);
-          if (profile?.branch_id) setActiveBranchId(profile.branch_id);
+        if (isSigningInRef.current) return;
+        const signedInUser = session.user;
+        // Adopt the shared browser token if present so multi-tab sign-ins do not self-evict
+        const sharedToken = getSharedDeviceSessionToken();
+        if (sharedToken) {
+          setDeviceSessionToken(sharedToken);
+          currentSessionTokenRef.current = sharedToken;
+        } else {
+          currentSessionTokenRef.current = null;
         }
+        setUser(signedInUser);
+        setTimeout(async () => {
+          if (!isMounted || isSigningInRef.current) return;
+          fetchWorkplaces();
+          const profile = await fetchProfile(signedInUser.id);
+          if (isMounted && profile) {
+            setUserProfile(profile);
+            if (profile.branch_id) setActiveBranchId(profile.branch_id);
+          }
+        }, 0);
       } else if (event === 'SIGNED_OUT') {
         if (isMounted) {
           setUser(null);
           setUserProfile(null);
           setActiveBranchId('orugodawatta_sec5');
           profileMemoryCache.clear();
+          inFlightProfileRef.current.clear();
+          currentSessionTokenRef.current = null;
         }
       }
     });
@@ -402,6 +453,14 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             ? payload.new.active_session_tokens
             : payload.new?.active_session_token ? [payload.new.active_session_token] : [];
 
+          // If another tab in this same browser already updated the shared token, adopt it instead of evicting
+          const sharedToken = getSharedDeviceSessionToken();
+          if (sharedToken && updatedTokens.includes(sharedToken)) {
+            setDeviceSessionToken(sharedToken);
+            currentSessionTokenRef.current = sharedToken;
+            return;
+          }
+
           // If the profile has active tokens registered and my token was evicted/popped off
           if (updatedTokens.length > 0 && !updatedTokens.includes(myToken)) {
             console.warn('[AuthContext] Session evicted (limit exceeded by newer logins). Active tokens:', updatedTokens, 'My token:', myToken);
@@ -431,6 +490,13 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             ? data.active_session_tokens
             : data.active_session_token ? [data.active_session_token] : [];
 
+          const sharedToken = getSharedDeviceSessionToken();
+          if (sharedToken && currentTokens.includes(sharedToken)) {
+            setDeviceSessionToken(sharedToken);
+            currentSessionTokenRef.current = sharedToken;
+            return;
+          }
+
           if (currentTokens.length > 0 && !currentTokens.includes(myToken)) {
             console.warn('[AuthContext] Focus check: Session evicted by newer logins.');
             evictSession('You have been logged out because the maximum number of parallel logins for this account was reached on newer devices.');
@@ -458,8 +524,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return { error: 'Supabase is not connected. Check your configuration.' };
     }
 
+    setEvictionMessage(null);
     const email = emailInput.trim().toLowerCase();
     const password = passwordInput;
+    isSigningInRef.current = true;
 
     try {
       // Direct Supabase authentication with the exact credentials entered
@@ -470,7 +538,18 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       }
 
       if (res.data.user) {
-        // 1. Generate new session token for this window/tab and claim via RPC
+        // Clear any stale caches from prior user session before fetching fresh profile
+        profileMemoryCache.delete(res.data.user.id);
+        inFlightProfileRef.current.delete(res.data.user.id);
+
+        // Fetch profile before registering session token so any Realtime update doesn't race the profile lookup
+        fetchWorkplaces();
+        const profile = await fetchProfile(res.data.user.id);
+        if (!profile) {
+          return { error: 'No user profile found. Please ensure a profile exists in user_profiles.' };
+        }
+
+        // Rotate device session token and claim via RPC
         const freshToken = rotateDeviceSessionToken();
         currentSessionTokenRef.current = freshToken;
 
@@ -488,11 +567,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         }
 
         setUser(res.data.user);
-        fetchWorkplaces();
-        const profile = await fetchProfile(res.data.user.id);
-        if (!profile) {
-          return { error: 'No user profile found. Please ensure a profile exists in user_profiles.' };
-        }
         setUserProfile(profile);
         setActiveBranchId(profile.branch_id || 'orugodawatta_sec5');
       }
@@ -500,8 +574,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return { error: null };
     } catch (err: any) {
       return { error: err.message || 'Sign in failed' };
+    } finally {
+      isSigningInRef.current = false;
     }
-  }, [fetchProfile, fetchWorkplaces]);
+  }, [fetchProfile, fetchWorkplaces, setUserProfile]);
 
   // Derived branch display values from availableBranches list
   const activeBranch = availableBranches.find(b => b.id === activeBranchId);
@@ -523,6 +599,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     userProfile,
     isAuthenticated: Boolean(user && userProfile),
     isAuthLoading,
+    evictionMessage,
+    clearEvictionMessage,
     trialInfo,
     activeBranchId,
     activeBranchName,
@@ -531,7 +609,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     switchBranch,
     signIn,
     signOut,
-  }), [user, userProfile, isAuthLoading, trialInfo, activeBranchId, activeBranchName, activeBranchCode, availableBranches, switchBranch, signIn, signOut]);
+  }), [user, userProfile, isAuthLoading, evictionMessage, clearEvictionMessage, trialInfo, activeBranchId, activeBranchName, activeBranchCode, availableBranches, switchBranch, signIn, signOut]);
 
   return (
     <AuthContext.Provider value={value}>

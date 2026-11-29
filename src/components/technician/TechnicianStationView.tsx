@@ -9,7 +9,6 @@ import { useTechnicianStation } from '../../hooks/useTechnicianStation';
 import { usePinnedVehicles } from '../../hooks/usePinnedVehicles';
 import { Vehicle } from '../../types/vehicle';
 import { useTheme } from '../../context/ThemeContext';
-import { getBayColor } from '../../constants/bays';
 import { APP_TERMINOLOGY } from '../../constants/terminology';
 import { TechnicianVehicleCard } from './TechnicianVehicleCard';
 
@@ -19,7 +18,7 @@ export const TechnicianStationView: React.FC = React.memo(() => {
     techName,
     activeTaskType,
     bayVehicles,
-    elapsedTimes,
+    workshopMode,
     expandedCards,
     pendingTransfer,
     isDispatching,
@@ -33,7 +32,6 @@ export const TechnicianStationView: React.FC = React.memo(() => {
     startingWorkVehicleIds,
     toggleExpand,
     toggleTaskCompletion,
-    startStageWork,
     handleStartWork,
     setSelectedVehicle,
     setPendingTransfer,
@@ -43,11 +41,11 @@ export const TechnicianStationView: React.FC = React.memo(() => {
   const { colors, isDark } = useTheme();
   const { togglePin, isPinned } = usePinnedVehicles();
 
-  // Filter and Sort: filter to pinned if showMyVehiclesOnly is active, then sort urgent first, pinned, then intake time
+  // Filter and Sort: filter to pinned if showMyVehiclesOnly is active, then sort urgent first, pinned, then intake time (respecting workshopMode)
   const sortedBayVehicles = useMemo(() => {
     const filtered = showMyVehiclesOnly ? bayVehicles.filter(v => isPinned(v.id)) : bayVehicles;
-    return sortWorkshopVehicles(filtered, isPinned);
-  }, [bayVehicles, showMyVehiclesOnly, isPinned]);
+    return sortWorkshopVehicles(filtered, isPinned, workshopMode);
+  }, [bayVehicles, showMyVehiclesOnly, isPinned, workshopMode]);
 
   const renderVehicleItem = ({ item: vehicle }: { item: Vehicle }) => {
     return (
@@ -170,3 +168,5 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
 });
+
+TechnicianStationView.displayName = 'TechnicianStationView';

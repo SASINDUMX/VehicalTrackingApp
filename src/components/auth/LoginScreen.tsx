@@ -21,14 +21,16 @@ import {
 const appLogo = require('../../../assets/icon.png');
 
 export const LoginScreen: React.FC = () => {
-  const { signIn } = useAuth();
+  const { signIn, evictionMessage, clearEvictionMessage } = useAuth();
   const { colors, isDark } = useTheme();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const displayError = error || evictionMessage;
 
   const handleSignIn = async () => {
+    clearEvictionMessage();
     if (!email.trim() || !password.trim()) {
       setError('Please enter both email and password.');
       return;
@@ -77,11 +79,11 @@ export const LoginScreen: React.FC = () => {
             <Text style={[styles.cardSubtitle, { color: colors.textMuted }]}>Enter your credentials to access the system</Text>
           </View>
 
-          {/* Error Banner */}
-          {error && (
+          {/* Error / Session Eviction Banner */}
+          {displayError && (
             <View style={[styles.errorBanner, { backgroundColor: colors.dangerDim, borderColor: colors.dangerBorder }]}>
               <AlertCircle size={16} color={colors.danger} />
-              <Text style={[styles.errorText, { color: colors.danger }]}>{error}</Text>
+              <Text style={[styles.errorText, { color: colors.danger }]}>{displayError}</Text>
             </View>
           )}
 

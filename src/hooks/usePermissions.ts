@@ -38,6 +38,7 @@ export const usePermissions = () => {
     canSetUrgent: check('set_urgent'),
     canBookmark: check('bookmark'),
     canTransferVehicle: check('transfer_vehicle'),
+    canTransferToRepairs: check('transfer_to_repairs'),
     canFinishJob: check('finish_job'),
 
     // Labor Actions (Starting Work & Task Completion per zone)

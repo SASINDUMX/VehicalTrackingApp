@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Platform, ScrollView } from 'react-native';
-import { useVehicles } from '../../context/VehicleContext';
+import { useVehicleState, useVehicleDispatch } from '../../context/VehicleContext';
+import { useUI } from '../../context/UIContext';
 import { usePermissions } from '../../hooks/usePermissions';
 import { FileText, ClipboardList, Info } from 'lucide-react-native';
 import { useTheme } from '../../context/ThemeContext';
@@ -8,21 +9,27 @@ import { APP_TERMINOLOGY } from '../../constants/terminology';
 import { NavigationTab } from '../../types/vehicle';
 
 export const SegmentedTabs: React.FC = () => {
+  const { vehicles, activeTab } = useVehicleState();
+  const { setActiveTab } = useVehicleDispatch();
   const {
-    vehicles,
-    activeTab,
-    setActiveTab,
+    workshopMode,
     isReportsModalOpen,
     activeReportsTab,
     setActiveReportsTab,
     setIsCalculationInfoOpen,
-  } = useVehicles();
+  } = useUI();
   const { canViewAuditLogs } = usePermissions();
   const { colors, isDark } = useTheme();
 
   const waitingCount = useMemo(() => {
-    return vehicles.filter(v => v.current_zone === 'waiting' && !v.is_finished).length;
-  }, [vehicles]);
+    return vehicles.filter(v => {
+      if (v.is_finished || v.current_zone !== 'waiting') return false;
+      const isRepairs = Boolean(v.has_additional_repairs);
+      if (workshopMode === 'general' && isRepairs) return false;
+      if (workshopMode === 'repairs' && !isRepairs) return false;
+      return true;
+    }).length;
+  }, [vehicles, workshopMode]);
 
   const tabs = useMemo<
     {

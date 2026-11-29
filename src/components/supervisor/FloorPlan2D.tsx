@@ -1,12 +1,12 @@
 import React from 'react';
 import { View, Text, ScrollView, TouchableOpacity, StyleSheet, Platform } from 'react-native';
-import { Car, FileCheck, Bookmark } from 'lucide-react-native';
+import { Car, FileCheck, Bookmark, Wrench } from 'lucide-react-native';
 import { EmptyStateCard } from '../shared/EmptyStateCard';
 import { VehicleCardHeader } from '../shared/VehicleCardHeader';
 import { VehicleProgressBar } from '../shared/VehicleProgressBar';
 import { VehicleCardSkeleton } from '../shared/VehicleCardSkeleton';
 import { computeSpatialVehicleStatus } from '../../utils/bayLogicUtils';
-import { sortWorkshopVehicles } from '../../utils/vehicleUtils';
+import { getEffectiveTechnicianName } from '../../utils/vehicleUtils';
 import { useFloorPlan } from '../../hooks/useFloorPlan';
 import { usePinnedVehicles } from '../../hooks/usePinnedVehicles';
 import { useTheme } from '../../context/ThemeContext';
@@ -18,6 +18,7 @@ interface SpatialVehicleCardProps {
   onTogglePin: (id: string) => void;
   onPress: (vehicle: import('../../types/vehicle').Vehicle) => void;
   colors: import('../../constants/theme').ThemeColors;
+  isDark?: boolean;
 }
 
 const SpatialVehicleCard = React.memo<SpatialVehicleCardProps>(({
@@ -26,9 +27,14 @@ const SpatialVehicleCard = React.memo<SpatialVehicleCardProps>(({
   onTogglePin,
   onPress,
   colors,
+  isDark = true,
 }) => {
   const { isCurrentTaskDone, isStageIdle, progressPercent, completedCount, totalRequired } = computeSpatialVehicleStatus(vehicle);
   const isUrgent = Boolean(vehicle.is_urgent);
+
+  const effectiveTech = getEffectiveTechnicianName(vehicle);
+  const hasAdvisor = Boolean(vehicle.assigned_advisor && vehicle.assigned_advisor.trim());
+  const hasTech = Boolean(effectiveTech);
 
   return (
     <TouchableOpacity
@@ -72,6 +78,27 @@ const SpatialVehicleCard = React.memo<SpatialVehicleCardProps>(({
         showChevron={false}
       />
 
+      {(hasAdvisor || hasTech) && (
+        <View style={styles.cardStaffRow}>
+          {hasAdvisor && (
+            <View style={[styles.cardStaffItem, { backgroundColor: colors.surfaceElevated, borderColor: colors.borderGlass }]}>
+              <Text style={[styles.cardStaffLabel, { color: isDark ? '#c084fc' : '#7e22ce' }]}>ADV:</Text>
+              <Text style={[styles.cardStaffValue, { color: colors.textPrimary }]} numberOfLines={1}>
+                {vehicle.assigned_advisor}
+              </Text>
+            </View>
+          )}
+          {hasTech && (
+            <View style={[styles.cardStaffItem, { backgroundColor: colors.surfaceElevated, borderColor: colors.borderGlass }]}>
+              <Text style={[styles.cardStaffLabel, { color: isDark ? '#38bdf8' : '#0284c7' }]}>TECH:</Text>
+              <Text style={[styles.cardStaffValue, { color: colors.textPrimary }]} numberOfLines={1}>
+                {effectiveTech}
+              </Text>
+            </View>
+          )}
+        </View>
+      )}
+
       <VehicleProgressBar
         compact
         completedCount={completedCount}
@@ -84,30 +111,23 @@ const SpatialVehicleCard = React.memo<SpatialVehicleCardProps>(({
   );
 });
 
+SpatialVehicleCard.displayName = 'SpatialVehicleCard';
+
 export const FloorPlan2D: React.FC = React.memo(() => {
   const {
     bays,
-    elapsedTimes,
     isLoading,
     searchQuery,
     showMyVehiclesOnly,
+    workshopMode,
     isSearchActive,
     totalMatchingVehicles,
+    totalVisiblePinned,
     setSelectedVehicle,
     getVehiclesInZone,
   } = useFloorPlan();
   const { colors, isDark } = useTheme();
   const { togglePin, isPinned } = usePinnedVehicles();
-
-  // Calculate total visible vehicles in bays for My Vehicles filter (Must be before conditional returns to satisfy React Rules of Hooks)
-  const totalVisibleBays = React.useMemo(() => {
-    if (!showMyVehiclesOnly) return 1; // Not filtering by pinned, no need to compute
-    return bays.reduce((acc, bay) => {
-      const rawVehicles = getVehiclesInZone(bay.id);
-      const bayVehicles = rawVehicles.filter(v => isPinned(v.id));
-      return acc + bayVehicles.length;
-    }, 0);
-  }, [bays, getVehiclesInZone, showMyVehiclesOnly, isPinned]);
 
   if (isSearchActive && totalMatchingVehicles === 0) {
     return (
@@ -119,7 +139,7 @@ export const FloorPlan2D: React.FC = React.memo(() => {
     );
   }
 
-  if (showMyVehiclesOnly && totalVisibleBays === 0) {
+  if (showMyVehiclesOnly && totalVisiblePinned === 0) {
     return (
       <EmptyStateCard
         icon={Bookmark}
@@ -131,6 +151,14 @@ export const FloorPlan2D: React.FC = React.memo(() => {
 
   return (
     <View style={styles.container}>
+      {workshopMode === 'repairs' && (
+        <View style={[styles.repairsAmbientBanner, { backgroundColor: colors.warningDim, borderColor: colors.warning }]}>
+          <Wrench size={13} color={colors.warning} />
+          <Text style={[styles.repairsAmbientText, { color: colors.warning }]}>
+            REPAIRS STREAM · Showing vehicles transferred for major repairs & spare parts holding
+          </Text>
+        </View>
+      )}
       <ScrollView
         style={styles.mainLeftArea}
         contentContainerStyle={styles.canvasContent}
@@ -140,8 +168,7 @@ export const FloorPlan2D: React.FC = React.memo(() => {
         <View style={styles.spatialGrid}>
           {bays.map((bay) => {
                 const IconComp = bay.icon;
-                const rawVehicles = getVehiclesInZone(bay.id, isPinned);
-                const bayVehicles = showMyVehiclesOnly ? rawVehicles.filter(v => isPinned(v.id)) : rawVehicles;
+                const bayVehicles = getVehiclesInZone(bay.id);
 
                 // If searching or filtering My Vehicles, hide bays that have 0 matching vehicles!
                 if ((searchQuery.trim() !== '' || showMyVehiclesOnly) && bayVehicles.length === 0) {
@@ -181,6 +208,7 @@ export const FloorPlan2D: React.FC = React.memo(() => {
                               onTogglePin={togglePin}
                               onPress={setSelectedVehicle}
                               colors={colors}
+                              isDark={isDark}
                             />
                           ))}
                         </View>
@@ -198,6 +226,21 @@ export const FloorPlan2D: React.FC = React.memo(() => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+  },
+  repairsAmbientBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 8,
+    borderWidth: 1,
+    marginBottom: 10,
+  },
+  repairsAmbientText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    letterSpacing: 0.3,
   },
   mainLeftArea: {
     flex: 1,
@@ -287,7 +330,37 @@ const styles = StyleSheet.create({
     gap: 4,
     flexWrap: 'wrap',
   },
+  cardStaffRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+    marginTop: 2,
+    marginBottom: 2,
+  },
+  cardStaffItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+    borderWidth: 1,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  cardStaffLabel: {
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 0.3,
+  },
+  cardStaffValue: {
+    fontSize: 10,
+    fontWeight: '600',
+  },
 });
+
+FloorPlan2D.displayName = 'FloorPlan2D';
 
 
 

@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo, ReactNode } from 'react';
-import { Vehicle, UserRole, NavigationTab, BayZone, VehicleTask, StageLog } from '../types/vehicle';
+import { Vehicle, UserRole, NavigationTab, BayZone, VehicleTask } from '../types/vehicle';
 import { safeStorage, isSupabaseConnected } from '../lib/supabase';
 import { vehicleService } from '../services/vehicleService';
 import { realtimeVehicleService } from '../services/realtimeVehicleService';
@@ -18,6 +18,7 @@ export interface VehicleStateContextType {
   isLoading: boolean;
   isRealtimeConnected: boolean;
   outboxPendingCount: number;
+  outboxFailedCount: number;
   isOutboxSyncing: boolean;
 }
 
@@ -57,7 +58,8 @@ const loadCachedVehicles = (branchId?: string): Vehicle[] => {
 };
 
 export const VehicleStateProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const { activeBranchId } = useAuth();
+  const { activeBranchId, user } = useAuth();
+  const activeUserId = user?.id as string | undefined;
   const [currentRole, setCurrentRole] = useState<UserRole>('service_executive');
   const [activeTab, setActiveTab] = useState<NavigationTab>('overview');
 
@@ -102,6 +104,14 @@ export const VehicleStateProvider: React.FC<{ children: ReactNode }> = ({ childr
   const isMountedRef = useRef<boolean>(true);
   const realtimeDebounceRef = useRef<NodeJS.Timeout | null>(null);
   const locallyCreatedVehiclesRef = useRef<Set<string>>(new Set());
+  const activeBranchRef = useRef<string>(activeBranchId);
+  const fetchSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    activeBranchRef.current = activeBranchId;
+    // Invalidate any in-flight fetches from the previous branch
+    fetchSeqRef.current += 1;
+  }, [activeBranchId]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -119,8 +129,11 @@ export const VehicleStateProvider: React.FC<{ children: ReactNode }> = ({ childr
 
   // 1. Live Data Fetch via Service Repository
   const fetchSupabaseData = useCallback(async (isInitialLoad = false) => {
+    const branchAtStart = activeBranchId;
+    const seq = ++fetchSeqRef.current;
+
     if (!isSupabaseConnected) {
-      if (isMountedRef.current) {
+      if (isMountedRef.current && activeBranchRef.current === branchAtStart) {
         setVehicles(prev => {
           const now = new Date();
           const slDateStr = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Colombo' });
@@ -143,7 +156,7 @@ export const VehicleStateProvider: React.FC<{ children: ReactNode }> = ({ childr
               return v;
             })
             .filter((v): v is Vehicle => v !== null);
-          safeStorage.setItem(getVehicleCacheKey(activeBranchId), JSON.stringify(cleaned));
+          safeStorage.setItem(getVehicleCacheKey(branchAtStart), JSON.stringify(cleaned));
           return cleaned;
         });
       }
@@ -152,17 +165,21 @@ export const VehicleStateProvider: React.FC<{ children: ReactNode }> = ({ childr
     }
 
     try {
-      const formatted = await vehicleService.fetchLiveVehicles(activeBranchId);
-      if (isMountedRef.current) {
+      const formatted = await vehicleService.fetchLiveVehicles(branchAtStart);
+      if (isMountedRef.current && seq === fetchSeqRef.current && activeBranchRef.current === branchAtStart) {
         setVehicles(formatted);
-        safeStorage.setItem(getVehicleCacheKey(activeBranchId), JSON.stringify(formatted));
+        safeStorage.setItem(getVehicleCacheKey(branchAtStart), JSON.stringify(formatted));
         setIsRealtimeConnected(true);
       }
     } catch (err) {
       console.warn('[VehicleStateContext] Supabase fetch fallback to local cache:', err);
-      if (isMountedRef.current) setIsRealtimeConnected(false);
+      if (isMountedRef.current && seq === fetchSeqRef.current && activeBranchRef.current === branchAtStart) {
+        setIsRealtimeConnected(false);
+      }
     } finally {
-      if (isInitialLoad && isMountedRef.current) setIsLoading(false);
+      if (isInitialLoad && isMountedRef.current && seq === fetchSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [activeBranchId]);
 
@@ -173,17 +190,28 @@ export const VehicleStateProvider: React.FC<{ children: ReactNode }> = ({ childr
     }, 300);
   }, [fetchSupabaseData]);
 
-  // Outbox subscription
-  const [outboxPendingCount, setOutboxPendingCount] = useState<number>(() => outboxService.getPendingCount());
+  // Outbox subscription scoped to current user & branch
+  const [outboxPendingCount, setOutboxPendingCount] = useState<number>(() =>
+    activeUserId ? outboxService.getPendingCount({ branchId: activeBranchId, userId: activeUserId }) : 0
+  );
+  const [outboxFailedCount, setOutboxFailedCount] = useState<number>(() =>
+    activeUserId ? outboxService.getFailedCount({ branchId: activeBranchId, userId: activeUserId }) : 0
+  );
   const [isOutboxSyncing, setIsOutboxSyncing] = useState<boolean>(false);
 
   useEffect(() => {
-    const unsubscribe = outboxService.subscribe((count, syncing) => {
-      setOutboxPendingCount(count);
+    const scope = { branchId: activeBranchId, userId: activeUserId };
+    const syncCounts = (syncing: boolean) => {
+      setOutboxPendingCount(activeUserId ? outboxService.getPendingCount(scope) : 0);
+      setOutboxFailedCount(activeUserId ? outboxService.getFailedCount(scope) : 0);
       setIsOutboxSyncing(syncing);
+    };
+    syncCounts(false);
+    const unsubscribe = outboxService.subscribe((_count, syncing) => {
+      syncCounts(syncing);
     });
     return unsubscribe;
-  }, []);
+  }, [activeBranchId, activeUserId]);
 
   // Realtime subscription outside the UI tree
   useEffect(() => {
@@ -324,7 +352,7 @@ export const VehicleStateProvider: React.FC<{ children: ReactNode }> = ({ childr
             if (eventType === 'INSERT') {
               if (v.stage_logs.some(l => l.id === logData.id)) return v;
               const tempLogIndex = v.stage_logs.findIndex(
-                l => l.id.startsWith('log-') && l.to_zone === logData.to_zone
+                l => l.id.startsWith('log-') && l.to_zone === logData.to_zone && !l.exited_at
               );
               if (tempLogIndex !== -1) {
                 const reconciledLogs = [...v.stage_logs];
@@ -439,6 +467,7 @@ export const VehicleStateProvider: React.FC<{ children: ReactNode }> = ({ childr
       isLoading,
       isRealtimeConnected,
       outboxPendingCount,
+      outboxFailedCount,
       isOutboxSyncing,
     }),
     [
@@ -449,6 +478,7 @@ export const VehicleStateProvider: React.FC<{ children: ReactNode }> = ({ childr
       isLoading,
       isRealtimeConnected,
       outboxPendingCount,
+      outboxFailedCount,
       isOutboxSyncing,
     ]
   );

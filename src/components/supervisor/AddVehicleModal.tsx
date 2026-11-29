@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { Modal, View, Text, TextInput, TouchableOpacity, ScrollView, StyleSheet, Platform } from 'react-native';
-import { useVehicles } from '../../context/VehicleContext';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, Platform } from 'react-native';
+import { useVehicleState, useVehicleDispatch } from '../../context/VehicleContext';
 import { useUI } from '../../context/UIContext';
 import { BayZone, TaskType, VehicleCategoryType } from '../../types/vehicle';
-import { X, Car, Wrench, Shield, Navigation, Send, CheckSquare, Square, AlertTriangle, Clock } from 'lucide-react-native';
+import { Car, Wrench, Navigation, Send, CheckSquare, Square, Clock, Zap } from 'lucide-react-native';
 
 import { formatVehicleNoInput, isValidVehicleNo } from '../../utils/vehicleNumberUtils';
 import { computeRecommendedStation } from '../../utils/bayLogicUtils';
@@ -14,8 +14,9 @@ import { UrgentToggleInput } from '../shared/UrgentToggleInput';
 import { APP_TERMINOLOGY } from '../../constants/terminology';
 
 export const AddVehicleModal: React.FC = () => {
-  const { isAddModalOpen, setIsAddModalOpen } = useUI();
-  const { addVehicle, vehicles } = useVehicles();
+  const { isAddModalOpen, setIsAddModalOpen, workshopMode } = useUI();
+  const { vehicles } = useVehicleState();
+  const { addVehicle } = useVehicleDispatch();
   const { colors, isDark } = useTheme();
 
   const [vehicleNo, setVehicleNo] = useState<string>('');
@@ -28,7 +29,14 @@ export const AddVehicleModal: React.FC = () => {
   const [assignedTech, setAssignedTech] = useState<string>(APP_TERMINOLOGY.stations.workshop.name);
   const [remarks, setRemarks] = useState<string>('');
   const [isBooking, setIsBooking] = useState<boolean>(false);
-  const [hasAdditionalRepairs, setHasAdditionalRepairs] = useState<boolean>(false);
+  const [hasAdditionalRepairs, setHasAdditionalRepairs] = useState<boolean>(() => workshopMode === 'repairs');
+
+  // Synchronize stream mode with modal opening
+  React.useEffect(() => {
+    if (isAddModalOpen) {
+      setHasAdditionalRepairs(workshopMode === 'repairs');
+    }
+  }, [isAddModalOpen, workshopMode]);
   const [isUrgent, setIsUrgent] = useState<boolean>(false);
   const [urgentNote, setUrgentNote] = useState<string>('');
   const [technicianName, setTechnicianName] = useState<string>('');
@@ -68,7 +76,7 @@ export const AddVehicleModal: React.FC = () => {
 
     setIsSubmitting(true);
     try {
-      await addVehicle(
+      const added = await addVehicle(
         vehicleNo.trim(),
         selectedTasks,
         targetZone,
@@ -82,24 +90,24 @@ export const AddVehicleModal: React.FC = () => {
         assignedAdvisor.trim() || null,
         vehicleType || null
       );
-      setIsAddModalOpen(false);
-      setVehicleNo('');
-      setRemarks('');
-      setTechnicianName('');
-      setAssignedAdvisor('');
-      setVehicleType(null);
-      setIsBooking(false);
-      setHasAdditionalRepairs(false);
-      setIsUrgent(false);
-      setUrgentNote('');
+      if (added) {
+        setIsAddModalOpen(false);
+        setVehicleNo('');
+        setRemarks('');
+        setTechnicianName('');
+        setAssignedAdvisor('');
+        setVehicleType(null);
+        setIsBooking(false);
+        setHasAdditionalRepairs(false);
+        setIsUrgent(false);
+        setUrgentNote('');
+      }
     } catch (err) {
       console.error('Failed to add vehicle:', err);
     } finally {
       setIsSubmitting(false);
     }
   };
-
-  const recommendedStation = computeRecommendedStation(selectedTasks).zone;
 
   const handleVehicleNoChange = (text: string) => {
     const formatted = formatVehicleNoInput(text, vehicleNo);
@@ -206,7 +214,7 @@ export const AddVehicleModal: React.FC = () => {
                 >
                   <Clock size={16} color={targetZone === 'waiting' ? colors.bayWaitingLight : colors.textMuted} />
                   <Text style={[styles.dispatchText, { color: targetZone === 'waiting' ? colors.textPrimary : colors.textSecondary }]}>
-                    TO {APP_TERMINOLOGY.stations.waiting.shortName.toUpperCase()}
+                    TO {APP_TERMINOLOGY.stations.waiting.shortName}
                   </Text>
                 </TouchableOpacity>
 
@@ -327,6 +335,7 @@ export const AddVehicleModal: React.FC = () => {
                   { type: 'suv' as const, label: 'SUV' },
                   { type: 'lcv' as const, label: 'LCV' },
                   { type: 'van' as const, label: 'VAN' },
+                  { type: 'hybrid' as const, label: 'HY' },
                 ].map(item => {
                   const isSelected = vehicleType === item.type;
                   return (
@@ -405,9 +414,9 @@ export const AddVehicleModal: React.FC = () => {
                   ]}
                   onPress={() => setHasAdditionalRepairs(!hasAdditionalRepairs)}
                 >
-                  {hasAdditionalRepairs ? <CheckSquare size={16} color={colors.warning} /> : <Square size={16} color={colors.textMuted} />}
-                  <Text style={[styles.dispatchText, { color: hasAdditionalRepairs ? colors.textPrimary : colors.textSecondary }]}>
-                    ADDITIONAL REPAIRS
+                  {hasAdditionalRepairs ? <Wrench size={16} color={colors.warning} /> : <Zap size={16} color={colors.textMuted} />}
+                  <Text style={[styles.dispatchText, { color: hasAdditionalRepairs ? colors.warning : colors.textSecondary }]}>
+                    {hasAdditionalRepairs ? 'MAJOR REPAIRS' : 'WORKSHOP'}
                   </Text>
                 </TouchableOpacity>
               </View>

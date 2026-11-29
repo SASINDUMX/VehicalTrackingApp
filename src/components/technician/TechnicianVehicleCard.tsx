@@ -4,7 +4,7 @@ import { CheckSquare, Square, History, Lock } from 'lucide-react-native';
 import { VehicleCardHeader } from '../shared/VehicleCardHeader';
 import { CalloutBanner } from '../shared/CalloutBanner';
 import { VehicleProgressBar } from '../shared/VehicleProgressBar';
-import { calculateJobSheetProgress } from '../../utils/vehicleUtils';
+import { calculateJobSheetProgress, getEffectiveTechnicianName } from '../../utils/vehicleUtils';
 import { computeVehicleBayStatus } from '../../utils/bayLogicUtils';
 import { Vehicle, BayZone, TaskType } from '../../types/vehicle';
 import { ThemeColors } from '../../constants/theme';
@@ -178,28 +178,70 @@ export const TechnicianVehicleCard: React.FC<TechnicianVehicleCardProps> = React
             />
           )}
 
-          {/* Assigned Mechanic / Technician */}
-          {Boolean(vehicle.technician_name && vehicle.technician_name.trim()) && (
-            <View style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 8,
-              paddingHorizontal: 12,
-              paddingVertical: 8,
-              borderRadius: 8,
-              backgroundColor: isDark ? 'rgba(56, 189, 248, 0.08)' : '#f0f9ff',
-              borderWidth: 1,
-              borderColor: isDark ? 'rgba(56, 189, 248, 0.2)' : '#bae6fd',
-              marginBottom: 8,
-            }}>
-              <Text style={{ fontSize: 11, fontWeight: '700', color: isDark ? '#38bdf8' : '#0284c7' }}>
-                👨‍🔧 MECHANIC:
-              </Text>
-              <Text style={{ fontSize: 12, fontWeight: '600', color: colors.textPrimary }}>
-                {vehicle.technician_name}
-              </Text>
-            </View>
-          )}
+          {/* Assigned Staff (Advisor & Mechanic) */}
+          {(() => {
+            const effectiveTech = getEffectiveTechnicianName(vehicle);
+            const hasAdvisor = Boolean(vehicle.assigned_advisor && vehicle.assigned_advisor.trim());
+            const hasTech = Boolean(effectiveTech);
+
+            if (!hasAdvisor && !hasTech) return null;
+
+            return (
+              <View style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 8,
+                flexWrap: 'wrap',
+                marginBottom: 8,
+              }}>
+                {hasAdvisor && (
+                  <View style={{
+                    flex: 1,
+                    minWidth: 140,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    borderRadius: 8,
+                    backgroundColor: isDark ? 'rgba(168, 85, 247, 0.08)' : '#faf5ff',
+                    borderWidth: 1,
+                    borderColor: isDark ? 'rgba(168, 85, 247, 0.2)' : '#e9d5ff',
+                  }}>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: isDark ? '#c084fc' : '#7e22ce' }}>
+                      📋 ADVISOR:
+                    </Text>
+                    <Text style={{ fontSize: 12, fontWeight: '600', color: colors.textPrimary }} numberOfLines={1}>
+                      {vehicle.assigned_advisor}
+                    </Text>
+                  </View>
+                )}
+
+                {hasTech && (
+                  <View style={{
+                    flex: 1,
+                    minWidth: 140,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    borderRadius: 8,
+                    backgroundColor: isDark ? 'rgba(56, 189, 248, 0.08)' : '#f0f9ff',
+                    borderWidth: 1,
+                    borderColor: isDark ? 'rgba(56, 189, 248, 0.2)' : '#bae6fd',
+                  }}>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: isDark ? '#38bdf8' : '#0284c7' }}>
+                      👨‍🔧 MECHANIC:
+                    </Text>
+                    <Text style={{ fontSize: 12, fontWeight: '600', color: colors.textPrimary }} numberOfLines={1}>
+                      {effectiveTech}
+                    </Text>
+                  </View>
+                )}
+              </View>
+            );
+          })()}
 
           {/* Station Assigned Task Checklist */}
           <View style={[styles.tasksSection, { borderTopColor: colors.borderGlass }]}>
@@ -462,3 +504,5 @@ const styles = StyleSheet.create({
   dispatchBtn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   dispatchBtnText: { fontSize: 10.5, fontWeight: '700' },
 });
+
+TechnicianVehicleCard.displayName = 'TechnicianVehicleCard';

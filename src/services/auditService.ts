@@ -149,12 +149,24 @@ export const auditService = {
       // Format changes summary
       const changeKeys = Object.keys(entry.changed_fields || {});
       const summaryParts = changeKeys.map(k => {
-        const item = entry.changed_fields[k];
+        const item = entry.changed_fields[k] as any;
+        const isDiffObject =
+          item !== null && typeof item === 'object' && ('old' in item || 'new' in item);
+        if (!isDiffObject) {
+          const valStr = typeof item === 'object' ? JSON.stringify(item) : String(item ?? '--');
+          return `${k}: ${valStr}`;
+        }
         const oldStr = typeof item?.old === 'object' ? JSON.stringify(item.old) : String(item?.old ?? '--');
         const newStr = typeof item?.new === 'object' ? JSON.stringify(item.new) : String(item?.new ?? '--');
         return `${k}: [${oldStr}] -> [${newStr}]`;
       });
       const summaryStr = summaryParts.length > 0 ? summaryParts.join('; ') : 'Record created or general update';
+
+      const sanitizeCsvCell = (val: unknown): string => {
+        const raw = String(val ?? '');
+        const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+        return `"${safe.replace(/"/g, '""')}"`;
+      };
 
       const row = [
         entry.id,
@@ -166,11 +178,15 @@ export const auditService = {
         entry.actor_role || 'staff',
         entry.actor_email || '--',
         summaryStr,
-        JSON.stringify(entry.changed_fields || {}).replace(/"/g, '""'),
+        JSON.stringify(entry.changed_fields || {}),
       ];
 
-      rows.push(row.map(val => `"${String(val).replace(/"/g, '""')}"`).join(','));
+      rows.push(row.map(sanitizeCsvCell).join(','));
     });
+
+    if (typeof window === 'undefined' || typeof document === 'undefined' || typeof Blob === 'undefined') {
+      return;
+    }
 
     const csvContent = '\uFEFF' + rows.join('\r\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });

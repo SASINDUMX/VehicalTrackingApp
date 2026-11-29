@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import { Vehicle, BayZone } from '../types/vehicle';
-import { getBreakOverlap, getNetWorkingSeconds, getSriLankaTodayString, getSriLankaDayStartISO, getSriLankaDayEndISO, getSriLankaDateString } from './workshopHoursUtils';
-import { getStageTiming, getTaskTypeForBay } from './vehicleUtils';
+import { getBreakOverlap, getSriLankaTodayString, getSriLankaDayStartISO, getSriLankaDayEndISO, getSriLankaDateString } from './workshopHoursUtils';
+import { getStageTiming, getTaskTypeForBay, formatDurationString, getEffectiveTechnicianName } from './vehicleUtils';
 
 export interface BayKPI {
   zone: BayZone;
@@ -80,15 +80,7 @@ export type DateFilterPreset = 'today' | 'yesterday' | '7days' | 'month' | '3mon
 export type StatusFilterPreset = 'all' | 'completed' | 'in_progress';
 
 export const formatDuration = (totalSeconds: number): string => {
-  if (Number.isNaN(totalSeconds) || totalSeconds <= 0) return '0m 00s';
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-
-  if (hours > 0) {
-    return `${hours}h ${minutes < 10 ? '0' : ''}${minutes}m ${seconds < 10 ? '0' : ''}${seconds}s`;
-  }
-  return `${minutes}m ${seconds < 10 ? '0' : ''}${seconds}s`;
+  return formatDurationString(totalSeconds, false, false);
 };
 
 export const formatFirstInTime = (isoString?: string | null): string => {
@@ -385,6 +377,44 @@ export const calculateReportKPIs = (filteredVehicles: Vehicle[]): ReportKPIs => 
   };
 };
 
+/**
+ * Derives stream-scoped summary counts (General vs Repairs) from filtered records
+ * while preserving authoritative server-computed bay velocity metrics.
+ */
+export const computeStreamSummaryKPIs = (
+  records: (Vehicle | ServerReportRecord)[],
+  baseKPIs: ReportKPIs
+): ReportKPIs => {
+  let completedCount = 0;
+  let bookingCount = 0;
+  let additionalRepairsCount = 0;
+  let onHoldCount = 0;
+
+  for (const r of records) {
+    const isServer = 'is_effective_done' in r;
+    const isDone = isServer
+      ? Boolean((r as ServerReportRecord).is_effective_done)
+      : getVehicleEffectiveCompletion(r as Vehicle).isEffectiveDone;
+    if (isDone) completedCount++;
+    if (r.is_booking) bookingCount++;
+    if (r.has_additional_repairs) additionalRepairsCount++;
+    const isHold = Boolean(
+      (r as ServerReportRecord).is_on_hold || r.is_paused || r.status === 'on_hold'
+    );
+    if (isHold) onHoldCount++;
+  }
+
+  return {
+    ...baseKPIs,
+    totalVehicles: records.length,
+    completedCount,
+    inProgressCount: records.length - completedCount,
+    bookingCount,
+    additionalRepairsCount,
+    onHoldCount,
+  };
+};
+
 export const getStageSecondsForZone = (v: Vehicle, zone: BayZone): number => {
   const logs = (v.stage_logs || []).filter(l => l.to_zone === zone);
   let total = 0;
@@ -443,12 +473,20 @@ export const getStageTimingForZone = (v: Vehicle, zone: BayZone): BayTelemetry =
   const tasks = v.tasks || [];
   const currentTask = tasks.find(t => t.task_type === bayTaskType && t.is_required) || tasks.find(t => t.task_type === bayTaskType);
   const isCompleted = Boolean(currentTask?.is_completed);
-  const workCompletedAt = currentTask?.is_completed ? currentTask.completed_at : null;
+  const rawCompletedAt = currentTask?.is_completed ? currentTask.completed_at : null;
+  const completedMs = rawCompletedAt ? new Date(rawCompletedAt).getTime() : Number.NaN;
 
   logs.forEach(l => {
     if (l.exited_at) {
       hasClosedLog = true;
     }
+
+    const startMs = l.work_started_at ? new Date(l.work_started_at).getTime() : Number.NaN;
+    const endMs = l.exited_at ? new Date(l.exited_at).getTime() : Infinity;
+    const workCompletedAt =
+      !Number.isNaN(completedMs) && !Number.isNaN(startMs) && completedMs >= startMs && completedMs <= endMs
+        ? rawCompletedAt
+        : null;
 
     const timing = getStageTiming(
       l.entered_at,
@@ -494,7 +532,14 @@ export const getVehicleIdleAndActiveTotals = (v: Vehicle): { totalIdleSec: numbe
     const bayTaskType = getTaskTypeForBay(l.to_zone);
     const tasks = v.tasks || [];
     const currentTask = tasks.find(t => t.task_type === bayTaskType && t.is_required) || tasks.find(t => t.task_type === bayTaskType);
-    const workCompletedAt = currentTask?.is_completed ? currentTask.completed_at : null;
+    const rawCompletedAt = currentTask?.is_completed ? currentTask.completed_at : null;
+    const completedMs = rawCompletedAt ? new Date(rawCompletedAt).getTime() : Number.NaN;
+    const startMs = l.work_started_at ? new Date(l.work_started_at).getTime() : Number.NaN;
+    const endMs = l.exited_at ? new Date(l.exited_at).getTime() : Infinity;
+    const workCompletedAt =
+      !Number.isNaN(completedMs) && !Number.isNaN(startMs) && completedMs >= startMs && completedMs <= endMs
+        ? rawCompletedAt
+        : null;
 
     const timing = getStageTiming(
       l.entered_at,
@@ -517,30 +562,39 @@ export const getVehicleIdleAndActiveTotals = (v: Vehicle): { totalIdleSec: numbe
 export const exportServiceLogsToCSV = (
   vehicles: (Vehicle | ServerReportRecord)[],
   datePresetLabel: string = 'All Time',
-  kpis?: ReportKPIs
+  kpis?: ReportKPIs,
+  reportStream: 'general' | 'repairs' = 'general'
 ) => {
   const escapeCSV = (val: any): string => {
     if (val === null || val === undefined) return '""';
-    const str = String(val).replace(/"/g, '""');
-    return `"${str}"`;
+    const raw = String(val);
+    const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    return `"${safe.replace(/"/g, '""')}"`;
   };
 
   const now = new Date();
   const dateStr = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Colombo' }).replace(/-/g, ''); // YYYYMMDD
   const timeParts = now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Colombo', hour12: false }).replace(/:/g, ''); // HHMMSS
-  const batchRefId = `UML-RPT-${dateStr}-${timeParts}-V${vehicles.length}`;
+  const streamPrefix = reportStream === 'repairs' ? 'UML-REPAIRS' : 'UML-RPT';
+  const batchRefId = `${streamPrefix}-${dateStr}-${timeParts}-V${vehicles.length}`;
 
   const rows: string[] = [];
   // Title & Metadata
-  rows.push(`"UNITED MOTORS - VEHICLE SERVICE LOGS REPORT"`);
+  const reportTitle = reportStream === 'repairs'
+    ? 'UNITED MOTORS - MAJOR REPAIRS & SPARE PARTS HOLDING LOG'
+    : 'UNITED MOTORS - ONE-DAY SERVICE LOGS REPORT';
+  rows.push(`"${reportTitle}"`);
   rows.push(`"Batch Reference: ${batchRefId}"`);
+  rows.push(`"Stream: ${reportStream === 'repairs' ? 'Major Repairs & Spare Parts Holding' : 'Workshop'}"`);
   rows.push(`"Generated At: ${now.toLocaleString('en-US', { timeZone: 'Asia/Colombo' })}"`);
   rows.push(`"Applied Filters: ${datePresetLabel}"`);
   rows.push(`"Total Records: ${vehicles.length}"`);
-  if (kpis) {
+  if (kpis && reportStream === 'general') {
     const onHoldTxt = kpis.onHoldCount !== undefined ? `, ${kpis.onHoldCount} On Hold` : '';
     rows.push(`"Summary: ${kpis.completedCount ?? 0} Completed, ${kpis.inProgressCount ?? 0} In Progress, ${kpis.bookingCount ?? 0} Bookings${onHoldTxt}"`);
     rows.push(`"Bay Velocity - Workshop: Bay Gross Avg Stay Time ${formatDuration(kpis.workshopBay?.avgStageSec ?? 0)}, Bay Avg Active Time ${formatDuration(kpis.workshopBay?.avgActiveSec ?? 0)} (${kpis.workshopBay?.vehicleCount ?? 0} vehicles) | Alignment: Bay Gross Avg Stay Time ${formatDuration(kpis.alignmentBay?.avgStageSec ?? 0)}, Bay Avg Active Time ${formatDuration(kpis.alignmentBay?.avgActiveSec ?? 0)} (${kpis.alignmentBay?.vehicleCount ?? 0} vehicles) | Hoist: Bay Gross Avg Stay Time ${formatDuration(kpis.hoistBay?.avgStageSec ?? 0)}, Bay Avg Active Time ${formatDuration(kpis.hoistBay?.avgActiveSec ?? 0)} (${kpis.hoistBay?.vehicleCount ?? 0} vehicles)"`);
+  } else if (reportStream === 'repairs') {
+    rows.push(`"Summary: ${vehicles.length} Vehicle(s) in Major Repairs & Parts Holding"`);
   }
   rows.push(''); // Empty line
 
@@ -638,7 +692,6 @@ export const exportServiceLogsToCSV = (
     let totalActiveSec = 0;
     let totalIdleSec = 0;
     let breakSeconds = 0;
-    let wtFirstIn: string | null = null;
     let wtWaitSec = 0;
     let wsFirstIn: string | null = null;
     let wsIdle = 0, wsActive = 0, wsBreak = 0;
@@ -647,7 +700,7 @@ export const exportServiceLogsToCSV = (
     let hsFirstIn: string | null = null;
     let hsIdle = 0, hsActive = 0, hsBreak = 0;
     let completedTasksStr = '';
-    let techName = v.technician_name || (v.assigned_tech && v.assigned_tech !== 'Workshop' && v.assigned_tech !== 'Unassigned' ? v.assigned_tech : null) || '-';
+    let techName = getEffectiveTechnicianName(v) || '-';
     let assignedLead = v.assigned_tech || 'Unassigned';
     let remarks = v.remarks || '';
 
@@ -682,7 +735,6 @@ export const exportServiceLogsToCSV = (
         : Math.max(0, Math.floor(((rec.effective_completed_at ? new Date(rec.effective_completed_at).getTime() : Date.now()) - start.getTime()) / 1000));
       totalActiveSec = rec.total_active_sec;
       totalIdleSec = rec.total_idle_sec;
-      wtFirstIn = rec.waiting_first_in || null;
       wtWaitSec = rec.waiting_duration || 0;
       wsFirstIn = rec.workshop_first_in || null;
       wsIdle = rec.workshop_idle;
@@ -727,7 +779,6 @@ export const exportServiceLogsToCSV = (
       const workshopTiming = getStageTimingForZone(v, 'workshop');
       const alignmentTiming = getStageTimingForZone(v, 'alignment');
       const hoistTiming = getStageTimingForZone(v, 'hoist');
-      wtFirstIn = waitingTiming.firstIn;
       wtWaitSec = waitingTiming.totalSec;
       wsFirstIn = workshopTiming.firstIn;
       wsIdle = workshopTiming.idleSec;
@@ -855,20 +906,34 @@ export const REPORT_THEME_COLORS = {
   waitingColor: '#475569',
 } as const;
 
+const escapeHtml = (val: unknown): string => {
+  if (val === null || val === undefined) return '';
+  return String(val)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+};
+
 /**
  * Generates an executive PDF report with Two-Tier Grouped Headers and printable styles.
  */
 export const exportServiceLogsToPDF = (
   vehicles: (Vehicle | ServerReportRecord)[],
   kpis: ReportKPIs,
-  datePresetLabel: string = 'All Time'
-) => {
-  if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+  datePresetLabel: string = 'All Time',
+  reportStream: 'general' | 'repairs' = 'general'
+): boolean => {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return false;
 
   const now = new Date();
   const dateStr = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Colombo' }).replace(/-/g, ''); // YYYYMMDD
   const timeParts = now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Colombo', hour12: false }).replace(/:/g, ''); // HHMMSS
-  const batchRefId = `UML-RPT-${dateStr}-${timeParts}-V${vehicles.length}`;
+  const streamPrefix = reportStream === 'repairs' ? 'UML-REPAIRS' : 'UML-RPT';
+  const batchRefId = `${streamPrefix}-${dateStr}-${timeParts}-V${vehicles.length}`;
+  const safeBatchRefId = escapeHtml(batchRefId);
+  const safeDatePresetLabel = escapeHtml(datePresetLabel);
 
   const tableRowsHtml = vehicles.map((v: any, i) => {
     const isServerRecord = 'total_idle_sec' in v && 'workshop_idle' in v;
@@ -885,7 +950,6 @@ export const exportServiceLogsToPDF = (
     let totalActiveSec = 0;
     let totalIdleSec = 0;
     let breakSeconds = 0;
-    let wtFirstIn: string | null = null;
     let wtWaitSec = 0;
     let wsFirstIn: string | null = null;
     let wsIdle = 0, wsActive = 0, wsBreak = 0;
@@ -894,14 +958,15 @@ export const exportServiceLogsToPDF = (
     let hsFirstIn: string | null = null;
     let hsIdle = 0, hsActive = 0, hsBreak = 0;
     let taskProgressStr = '';
-    let techName = v.technician_name || (v.assigned_tech && v.assigned_tech !== 'Workshop' && v.assigned_tech !== 'Unassigned' ? v.assigned_tech : null) || null;
+    let techName = getEffectiveTechnicianName(v);
     let remarks = v.remarks ? String(v.remarks).trim() : '';
-    let isUrgent = false;
-    let urgentNote: string | null = null;
+    let isUrgent = Boolean(v.is_urgent);
+    let urgentNote: string | null = v.urgent_note ? String(v.urgent_note).trim() : null;
 
     if (isServerRecord) {
       const rec = v as ServerReportRecord;
-      const isHold = Boolean(rec.is_paused || rec.status === 'on_hold');
+      isEffectiveDone = Boolean(rec.is_effective_done);
+      const isHold = Boolean(rec.is_on_hold || rec.is_paused || rec.status === 'on_hold');
       statusLabel = isHold
         ? 'ON HOLD'
         : isEffectiveDone
@@ -952,7 +1017,6 @@ export const exportServiceLogsToPDF = (
         : Math.max(0, Math.floor(((rec.effective_completed_at ? new Date(rec.effective_completed_at).getTime() : Date.now()) - start.getTime()) / 1000));
       totalActiveSec = rec.total_active_sec;
       totalIdleSec = rec.total_idle_sec;
-      wtFirstIn = rec.waiting_first_in || null;
       wtWaitSec = rec.waiting_duration || 0;
       wsFirstIn = rec.workshop_first_in || null;
       wsIdle = rec.workshop_idle;
@@ -995,7 +1059,6 @@ export const exportServiceLogsToPDF = (
       const workshopTiming = getStageTimingForZone(v, 'workshop');
       const alignmentTiming = getStageTimingForZone(v, 'alignment');
       const hoistTiming = getStageTimingForZone(v, 'hoist');
-      wtFirstIn = waitingTiming.firstIn;
       wtWaitSec = waitingTiming.totalSec;
       wsFirstIn = workshopTiming.firstIn;
       wsIdle = workshopTiming.idleSec;
@@ -1054,6 +1117,14 @@ export const exportServiceLogsToPDF = (
       finishedStr = isEffectiveDone && eff.effectiveCompletionDate ? eff.effectiveCompletionDate.toLocaleTimeString('en-US', { timeZone: 'Asia/Colombo', hour: '2-digit', minute: '2-digit', hour12: true }) : 'In Progress';
     }
 
+    const safeVehicleNo = escapeHtml(vehicleNo);
+    const safeVehicleType = escapeHtml(v.vehicle_type);
+    const safeAdvisor = escapeHtml(v.assigned_advisor);
+    const safeTechName = escapeHtml(techName);
+    const safeStatusLabel = escapeHtml(statusLabel);
+    const safeUrgentNote = urgentNote ? escapeHtml(urgentNote) : '';
+    const safeRemarks = escapeHtml(remarks);
+
     const bookingBadge = v.is_booking
       ? `<span style="display: inline-block; padding: 1px 5px; border-radius: 4px; font-size: 8px; font-weight: 800; background: #e0f2fe; color: #0369a1; margin-top: 2px;">BOOKING</span>`
       : '';
@@ -1064,21 +1135,21 @@ export const exportServiceLogsToPDF = (
     return `
       <tr style="background: ${i % 2 === 0 ? '#ffffff' : '#f8fafc'};">
         <td style="padding: 8px 10px; font-weight: 700; font-family: monospace; font-size: 13px; color: #0f172a; border-bottom: 1px solid #e2e8f0;">
-          <div>${vehicleNo}</div>
+          <div>${safeVehicleNo}</div>
           <div>${bookingBadge}${extraRepairsBadge}</div>
         </td>
         <td style="padding: 8px 6px; text-align: center; border-bottom: 1px solid #e2e8f0;">
-          ${v.vehicle_type ? `<span style="display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 8.5px; font-weight: 800; background: #e2e8f0; color: #1e293b; text-transform: uppercase;">${v.vehicle_type}</span>` : '<span style="color: #94a3b8; font-size: 10px;">-</span>'}
+          ${v.vehicle_type ? `<span style="display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 8.5px; font-weight: 800; background: #e2e8f0; color: #1e293b; text-transform: uppercase;">${safeVehicleType}</span>` : '<span style="color: #94a3b8; font-size: 10px;">-</span>'}
         </td>
         <td style="padding: 8px 8px; font-size: 10px; font-weight: 700; color: #0284c7; border-bottom: 1px solid #e2e8f0;">
-          ${v.assigned_advisor ? v.assigned_advisor : '<span style="color: #94a3b8; font-weight: 400;">Unassigned</span>'}
+          ${v.assigned_advisor ? safeAdvisor : '<span style="color: #94a3b8; font-weight: 400;">Unassigned</span>'}
         </td>
         <td style="padding: 8px 8px; font-size: 10px; font-weight: 600; color: #475569; border-bottom: 1px solid #e2e8f0;">
-          ${techName ? techName : '<span style="color: #94a3b8; font-weight: 400;">Unassigned</span>'}
+          ${techName ? safeTechName : '<span style="color: #94a3b8; font-weight: 400;">Unassigned</span>'}
         </td>
         <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0;">
           <span style="display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 10px; font-weight: 800; background: ${statusBg}; color: ${statusColor};">
-            ${statusLabel}
+            ${safeStatusLabel}
           </span>
         </td>
         <td style="padding: 8px 6px; font-size: 11px; font-weight: 700; color: #475569; border-bottom: 1px solid #e2e8f0;">
@@ -1149,8 +1220,8 @@ export const exportServiceLogsToPDF = (
           ${taskProgressStr}
         </td>
         <td style="padding: 8px 10px; font-size: 11px; color: #475569; border-bottom: 1px solid #e2e8f0;">
-          ${isUrgent ? `<span style="display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 9px; font-weight: 800; background: #fee2e2; color: #b91c1c; margin-right: 4px;">URGENT${urgentNote ? `: ${urgentNote}` : ''}</span>` : ''}
-          <span>${remarks || '-'}</span>
+          ${isUrgent ? `<span style="display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 9px; font-weight: 800; background: #fee2e2; color: #b91c1c; margin-right: 4px;">URGENT${safeUrgentNote ? `: ${safeUrgentNote}` : ''}</span>` : ''}
+          <span>${safeRemarks || '-'}</span>
         </td>
       </tr>
     `;
@@ -1161,13 +1232,13 @@ export const exportServiceLogsToPDF = (
     <html>
       <head>
         <meta charset="utf-8" />
-        <title>${batchRefId}</title>
+        <title>${safeBatchRefId}</title>
         <style>
           @page {
             size: A4 landscape !important;
             margin: 6mm 8mm 12mm 8mm;
             @bottom-left {
-              content: "UNITED MOTORS LANKA PLC — SERVICE AUDIT REPORT | BATCH: ${batchRefId}";
+              content: "UNITED MOTORS LANKA PLC — SERVICE AUDIT REPORT | BATCH: ${safeBatchRefId}";
               font-size: 8px;
               font-weight: 700;
               color: #64748b;
@@ -1186,7 +1257,7 @@ export const exportServiceLogsToPDF = (
               size: A4 landscape !important;
               margin: 6mm 8mm 12mm 8mm;
               @bottom-left {
-                content: "UNITED MOTORS LANKA PLC — SERVICE AUDIT REPORT | BATCH: ${batchRefId}";
+                content: "UNITED MOTORS LANKA PLC — SERVICE AUDIT REPORT | BATCH: ${safeBatchRefId}";
                 font-size: 8px;
                 font-weight: 700;
                 color: #64748b;
@@ -1238,16 +1309,18 @@ export const exportServiceLogsToPDF = (
         <div class="header">
           <div>
             <h1 class="brand-title">UNITED MOTORS LANKA PLC</h1>
-            <div class="brand-sub">Workshop Service & Telemetry Audit Log Report</div>
+            <div class="brand-sub">${reportStream === 'repairs' ? 'Major Repairs & Spare Parts Holding Report' : 'Workshop Service & Telemetry Audit Log Report'}</div>
           </div>
           <div class="meta-box">
-            <div>Batch Ref: <span class="batch-badge">${batchRefId}</span></div>
-            <div style="margin-top: 3px;">Report Filter: <span class="meta-highlight">${datePresetLabel}</span></div>
+            <div>Batch Ref: <span class="batch-badge">${safeBatchRefId}</span></div>
+            <div style="margin-top: 3px;">Stream: <span class="meta-highlight">${reportStream === 'repairs' ? 'Major Repairs & Parts Holding' : 'Workshop'}</span></div>
+            <div style="margin-top: 3px;">Report Filter: <span class="meta-highlight">${safeDatePresetLabel}</span></div>
             <div>Generated: <span class="meta-highlight">${new Date().toLocaleString()}</span></div>
             <div>Total Vehicles: <span class="meta-highlight">${vehicles.length}</span></div>
           </div>
         </div>
 
+        ${reportStream === 'repairs' ? '' : `
         <div class="kpi-row">
           <div class="kpi-card">
             <div class="kpi-label" style="color: #0284c7;">Status & Bookings</div>
@@ -1311,6 +1384,7 @@ export const exportServiceLogsToPDF = (
             </div>
           </div>
         </div>
+        `}
 
         <table class="table-container">
           <thead style="display: table-header-group;">
@@ -1319,7 +1393,7 @@ export const exportServiceLogsToPDF = (
                 <div style="display: flex; justify-content: space-between; align-items: center;">
                   <span>UNITED MOTORS LANKA PLC — SERVICE AUDIT REPORT</span>
                   <span style="font-family: monospace; font-size: 8.5px; font-weight: 800; background: rgba(255,255,255,0.25); padding: 2px 8px; border-radius: 4px;">
-                    BATCH REF: ${batchRefId}
+                    BATCH REF: ${safeBatchRefId}
                   </span>
                 </div>
               </th>
@@ -1371,8 +1445,8 @@ export const exportServiceLogsToPDF = (
             <tr style="background: #f8fafc;">
               <td colspan="26" style="padding: 4px 10px; font-size: 8px; font-weight: 600; color: #64748b; border-top: 1px solid #cbd5e1; border-bottom: none;">
                 <div style="display: flex; justify-content: space-between; align-items: center;">
-                  <span>UNITED MOTORS LANKA PLC — Service & Telemetry Audit Log (${datePresetLabel})</span>
-                  <span style="font-family: monospace; font-size: 8px; color: #94a3b8;">Batch Ref: ${batchRefId}</span>
+                  <span>UNITED MOTORS LANKA PLC — Service & Telemetry Audit Log (${safeDatePresetLabel})</span>
+                  <span style="font-family: monospace; font-size: 8px; color: #94a3b8;">Batch Ref: ${safeBatchRefId}</span>
                 </div>
               </td>
             </tr>
@@ -1393,24 +1467,32 @@ export const exportServiceLogsToPDF = (
               <span style="font-weight: 700; color: #64748b;">Policy Footnote:</span> Bay Gross Stay Time measures completed & dispatched bay occupancy minus scheduled shift breaks (tea & lunch). Pure hands-on labor duration is recorded under Net Active Time. Jobs flagged with Additional Repairs or placed On Hold for major repairs are strictly excluded from standard bay speed benchmarks.
             </div>
             <div style="font-family: monospace; font-size: 8.5px; font-weight: 700; color: #64748b; white-space: nowrap;">
-              Ref: ${batchRefId} · End of Report
+              Ref: ${safeBatchRefId} · End of Report
             </div>
           </div>
         </div>
 
-        <script>
-          window.onload = function() {
-            window.print();
-          };
-        </script>
+        <div class="no-print" style="display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 10px; padding: 8px 12px; background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 6px;">
+          <button type="button" onclick="window.print()" style="background: #0284c7; color: #fff; border: none; padding: 6px 14px; border-radius: 5px; font-weight: 700; font-size: 11px; cursor: pointer;">
+            Print / Save as PDF
+          </button>
+          <button type="button" onclick="window.close()" style="background: #e2e8f0; color: #334155; border: none; padding: 6px 12px; border-radius: 5px; font-weight: 600; font-size: 11px; cursor: pointer;">
+            Close
+          </button>
+        </div>
+        <style>
+          @media print { .no-print { display: none !important; } }
+        </style>
       </body>
     </html>
   `;
 
   const printWindow = window.open('', '_blank');
-  if (printWindow) {
-    printWindow.document.open();
-    printWindow.document.write(htmlContent);
-    printWindow.document.close();
+  if (!printWindow) {
+    return false;
   }
+  printWindow.document.open();
+  printWindow.document.write(htmlContent);
+  printWindow.document.close();
+  return true;
 };

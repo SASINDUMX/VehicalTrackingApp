@@ -38,7 +38,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   icon,
   isLoading: externalLoading,
 }) => {
-  const { colors, isDark } = useTheme();
+  const { colors } = useTheme();
   const [internalLoading, setInternalLoading] = useState(false);
 
   if (!visible) return null;

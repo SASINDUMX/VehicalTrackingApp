@@ -4,8 +4,11 @@ import { Calendar, Filter } from 'lucide-react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { ThemeDatePicker } from '../shared/ThemeDatePicker';
 import { DateFilterPreset, StatusFilterPreset } from '../../utils/reportExportUtils';
+import { getSriLankaTodayString } from '../../utils/workshopHoursUtils';
 
 export interface ReportsFilterBarProps {
+  reportStream: 'general' | 'repairs';
+  onSelectReportStream: (stream: 'general' | 'repairs') => void;
   datePreset: DateFilterPreset;
   statusPreset: StatusFilterPreset;
   customDate: string;
@@ -20,6 +23,8 @@ export interface ReportsFilterBarProps {
 }
 
 export const ReportsFilterBar: React.FC<ReportsFilterBarProps> = ({
+  reportStream,
+  onSelectReportStream,
   datePreset,
   statusPreset,
   customDate,
@@ -33,6 +38,7 @@ export const ReportsFilterBar: React.FC<ReportsFilterBarProps> = ({
   onCustomEndDateChange,
 }) => {
   const { colors, isDark } = useTheme();
+  const todayStr = getSriLankaTodayString();
 
   return (
     <View
@@ -44,6 +50,55 @@ export const ReportsFilterBar: React.FC<ReportsFilterBarProps> = ({
         },
       ]}
     >
+      {/* Stream Selector: One-Day Service vs Major Repairs */}
+      <View style={styles.filterGroup}>
+        <View style={styles.filterLabelRow}>
+          <Text style={[styles.filterLabel, { color: colors.textSecondary }]}>SERVICE STREAM:</Text>
+        </View>
+        <View style={styles.pillRow}>
+          <TouchableOpacity
+            style={[
+              styles.filterPill,
+              reportStream === 'general' && {
+                backgroundColor: colors.primaryDim,
+                borderColor: colors.primary,
+              },
+            ]}
+            onPress={() => onSelectReportStream('general')}
+          >
+            <Text
+              style={[
+                styles.filterPillText,
+                { color: reportStream === 'general' ? (isDark ? colors.primaryLight : colors.primary) : colors.textMuted },
+                reportStream === 'general' && styles.activePillText,
+              ]}
+            >
+              ⚡ WORKSHOP
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[
+              styles.filterPill,
+              reportStream === 'repairs' && {
+                backgroundColor: colors.warningDim,
+                borderColor: colors.warning,
+              },
+            ]}
+            onPress={() => onSelectReportStream('repairs')}
+          >
+            <Text
+              style={[
+                styles.filterPillText,
+                { color: reportStream === 'repairs' ? colors.warning : colors.textMuted },
+                reportStream === 'repairs' && styles.activePillText,
+              ]}
+            >
+              🔧 MAJOR REPAIRS
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </View>
       {/* Date Range Presets */}
       <View style={styles.filterGroup}>
         <View style={styles.filterLabelRow}>
@@ -93,13 +148,14 @@ export const ReportsFilterBar: React.FC<ReportsFilterBarProps> = ({
           label="FROM:"
           value={customDate}
           onChange={onCustomDateChange}
-          maxDate={customEndDate || undefined}
+          maxDate={customEndDate && customEndDate < todayStr ? customEndDate : todayStr}
         />
         <ThemeDatePicker
           label="TO:"
           value={customEndDate}
           onChange={onCustomEndDateChange}
           minDate={customDate || undefined}
+          maxDate={todayStr}
         />
       </View>
 

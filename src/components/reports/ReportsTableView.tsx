@@ -16,18 +16,21 @@ import {
   getVehicleEffectiveCompletion,
 } from '../../utils/reportExportUtils';
 import { getBreakOverlap } from '../../utils/workshopHoursUtils';
+import { getEffectiveTechnicianName } from '../../utils/vehicleUtils';
 import { APP_TERMINOLOGY } from '../../constants/terminology';
 
 export interface ReportsTableViewProps {
   filteredVehicles: (Vehicle | ServerReportRecord)[];
   isLoadingReport: boolean;
   isMultiDate: boolean;
+  reportStream?: 'general' | 'repairs';
 }
 
 export const ReportsTableView: React.FC<ReportsTableViewProps> = ({
   filteredVehicles,
   isLoadingReport,
   isMultiDate,
+  reportStream = 'general',
 }) => {
   const { colors, isDark } = useTheme();
 
@@ -43,7 +46,7 @@ export const ReportsTableView: React.FC<ReportsTableViewProps> = ({
     >
       <View style={styles.tableHeaderRow}>
         <Text style={[styles.tableTitle, { color: colors.textPrimary }]}>
-          Report Records Preview ({filteredVehicles.length} vehicles matching)
+          {reportStream === 'repairs' ? 'Major Repairs & Holding Records' : 'Workshop Service Records'} ({filteredVehicles.length} {reportStream === 'repairs' ? 'repair jobs' : 'vehicles'} matching)
         </Text>
       </View>
 
@@ -52,8 +55,8 @@ export const ReportsTableView: React.FC<ReportsTableViewProps> = ({
       ) : filteredVehicles.length === 0 ? (
         <EmptyStateCard
           icon={Car}
-          title={APP_TERMINOLOGY.emptyStates.noReportRecordsTitle}
-          subtitle={APP_TERMINOLOGY.emptyStates.noReportRecordsSubtitle}
+          title={reportStream === 'repairs' ? 'No Major Repair Records Found' : APP_TERMINOLOGY.emptyStates.noReportRecordsTitle}
+          subtitle={reportStream === 'repairs' ? 'There are no vehicles transferred to major repairs or holding for spare parts in this date range.' : APP_TERMINOLOGY.emptyStates.noReportRecordsSubtitle}
         />
       ) : (
         <ScrollView
@@ -239,7 +242,6 @@ export const ReportsTableView: React.FC<ReportsTableViewProps> = ({
               let activeWorkSec = 0;
               let totalIdleSec = 0;
               let breakSeconds = 0;
-              let wtFirstIn: string | null = null;
               let wtWaitSec = 0;
               let wsFirstIn: string | null = null;
               let wsIdle = 0,
@@ -300,7 +302,6 @@ export const ReportsTableView: React.FC<ReportsTableViewProps> = ({
                       );
                 activeWorkSec = rec.total_active_sec;
                 totalIdleSec = rec.total_idle_sec;
-                wtFirstIn = rec.waiting_first_in || null;
                 wtWaitSec = rec.waiting_duration || 0;
                 wsFirstIn = rec.workshop_first_in || null;
                 wsIdle = rec.workshop_idle;
@@ -369,7 +370,6 @@ export const ReportsTableView: React.FC<ReportsTableViewProps> = ({
                 const workshopTiming = getStageTimingForZone(v, 'workshop');
                 const alignmentTiming = getStageTimingForZone(v, 'alignment');
                 const hoistTiming = getStageTimingForZone(v, 'hoist');
-                wtFirstIn = waitingTiming.firstIn;
                 wtWaitSec = waitingTiming.totalSec;
                 wsFirstIn = workshopTiming.firstIn;
                 wsIdle = workshopTiming.idleSec;
@@ -446,7 +446,7 @@ export const ReportsTableView: React.FC<ReportsTableViewProps> = ({
                     ]}
                     numberOfLines={1}
                   >
-                    {v.technician_name || (v.assigned_tech && v.assigned_tech !== 'Workshop' && v.assigned_tech !== 'Unassigned' ? v.assigned_tech : null) || '-'}
+                    {getEffectiveTechnicianName(v) || '-'}
                   </Text>
                   <View style={[styles.tdCell, styles.colStatus]}>
                     <StatusPill
