@@ -131,11 +131,13 @@ export const Header: React.FC = () => {
     const updateTime = () => {
       const now = new Date();
       const timeFormatter = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Colombo',
         hour: 'numeric',
         minute: '2-digit',
         hour12: true,
       });
       const dateFormatter = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Colombo',
         month: 'short',
         day: 'numeric',
       });

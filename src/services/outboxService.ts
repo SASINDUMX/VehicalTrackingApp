@@ -19,6 +19,7 @@ export interface OutboxMutation {
   userId?: string;
   createdAt: string;
   retryCount: number;
+  nextRetryAt?: number;
   status: 'pending' | 'syncing' | 'failed';
 }
 
@@ -30,7 +31,8 @@ export interface OutboxScopeFilter {
 const isTransientNetworkError = (err: unknown): boolean => {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
   if (!err || typeof err !== 'object') return false;
-  const e = err as { status?: number; code?: string; message?: string };
+  const e = err as { status?: number; code?: string; message?: string; isNonRetryable?: boolean };
+  if (e.isNonRetryable) return false;
   if (typeof e.status === 'number' && e.status >= 400 && e.status < 500) return false;
   if (typeof e.code === 'string' && /^(42|23|22|PGRST)/.test(e.code)) return false;
   const msg = (e.message || String(err)).toLowerCase();
@@ -48,7 +50,8 @@ type OutboxListener = (pendingCount: number, isSyncing: boolean, failedCount: nu
 
 class OutboxService {
   private static readonly STORAGE_KEY = 'um_offline_outbox';
-  private static readonly MAX_RETRIES = 5;
+  private static readonly MAX_RETRIES = 8;
+  private static readonly BACKOFF_MS = [2000, 5000, 15000, 30000, 60000];
 
   private queue: OutboxMutation[] = [];
   private listeners = new Set<OutboxListener>();
@@ -108,7 +111,7 @@ class OutboxService {
   private matchesScope(mutation: OutboxMutation, filter?: OutboxScopeFilter): boolean {
     if (!filter) return true;
     if (filter.branchId && mutation.branchId !== filter.branchId) return false;
-    if (filter.userId && mutation.userId && mutation.userId !== filter.userId) return false;
+    if (filter.userId && mutation.userId !== filter.userId) return false;
     return true;
   }
 
@@ -147,22 +150,21 @@ class OutboxService {
     };
 
     // Deduplication / Coalescing for frequent single-property updates:
+    // Remove superseded pending entry and append at the tail to preserve FIFO causality
     if (type === 'TOGGLE_TASK') {
       const existingIdx = this.queue.findIndex(
         m =>
           m.type === 'TOGGLE_TASK' &&
           m.status === 'pending' &&
           m.branchId === branchId &&
-          (!userId || !m.userId || m.userId === userId) &&
+          (!userId || m.userId === userId) &&
           (m.payload.taskId === payload.taskId ||
             (payload.fallback &&
               m.payload.fallback?.vehicleId === payload.fallback.vehicleId &&
               m.payload.fallback?.taskType === payload.fallback.taskType))
       );
       if (existingIdx !== -1) {
-        this.queue[existingIdx] = mutation;
-        this.persist();
-        return mutation;
+        this.queue.splice(existingIdx, 1);
       }
     } else if (type === 'UPDATE_PLATE') {
       const existingIdx = this.queue.findIndex(
@@ -171,12 +173,10 @@ class OutboxService {
           m.payload.vehicleId === payload.vehicleId &&
           m.status === 'pending' &&
           m.branchId === branchId &&
-          (!userId || !m.userId || m.userId === userId)
+          (!userId || m.userId === userId)
       );
       if (existingIdx !== -1) {
-        this.queue[existingIdx] = mutation;
-        this.persist();
-        return mutation;
+        this.queue.splice(existingIdx, 1);
       }
     }
 
@@ -190,9 +190,17 @@ class OutboxService {
    * Scoped optionally by userId/branchId; permanent non-network errors are marked failed
    * without blocking unrelated pending items behind them.
    */
-  public async drainQueue(filter?: OutboxScopeFilter): Promise<{ successCount: number; failureCount: number }> {
+  public async drainQueue(
+    filter?: OutboxScopeFilter,
+    options?: { respectBackoff?: boolean }
+  ): Promise<{ successCount: number; failureCount: number }> {
     if (this.isDraining) return { successCount: 0, failureCount: 0 };
     if (this.getPendingCount(filter) === 0) return { successCount: 0, failureCount: 0 };
+
+    const pendingItems = this.queue.filter(m => m.status === 'pending' && this.matchesScope(m, filter));
+    if (options?.respectBackoff && pendingItems.length > 0 && pendingItems[0].nextRetryAt && Date.now() < pendingItems[0].nextRetryAt) {
+      return { successCount: 0, failureCount: 0 };
+    }
 
     this.isDraining = true;
     this.notify();
@@ -201,9 +209,10 @@ class OutboxService {
     let failureCount = 0;
 
     try {
-      const pendingItems = this.queue.filter(m => m.status === 'pending' && this.matchesScope(m, filter));
-
       for (const mutation of pendingItems) {
+        if (options?.respectBackoff && mutation.nextRetryAt && Date.now() < mutation.nextRetryAt) {
+          break;
+        }
         mutation.status = 'syncing';
         this.persist();
 
@@ -217,6 +226,7 @@ class OutboxService {
           if (!isTransientNetworkError(err)) {
             // Permanent client/authorization/constraint error: quarantine this item and continue others
             mutation.retryCount = OutboxService.MAX_RETRIES;
+            mutation.nextRetryAt = undefined;
             mutation.status = 'failed';
             failureCount++;
             this.persist();
@@ -224,6 +234,8 @@ class OutboxService {
           }
 
           mutation.retryCount++;
+          const backoffIdx = Math.min(mutation.retryCount - 1, OutboxService.BACKOFF_MS.length - 1);
+          mutation.nextRetryAt = Date.now() + OutboxService.BACKOFF_MS[backoffIdx];
           mutation.status = mutation.retryCount >= OutboxService.MAX_RETRIES ? 'failed' : 'pending';
           failureCount++;
           this.persist();
@@ -253,7 +265,8 @@ class OutboxService {
           payload.taskId,
           payload.nextCompleted,
           payload.completedBy,
-          payload.fallback as { vehicleId: string; taskType: TaskType } | undefined
+          payload.fallback as { vehicleId: string; taskType: TaskType } | undefined,
+          payload.occurredAt || eventTime
         );
         break;
 
@@ -315,7 +328,7 @@ class OutboxService {
     this.queue = this.queue.map(m => {
       if (m.status === 'failed' && this.matchesScope(m, filter)) {
         changed = true;
-        return { ...m, status: 'pending', retryCount: 0 };
+        return { ...m, status: 'pending', retryCount: 0, nextRetryAt: undefined };
       }
       return m;
     });

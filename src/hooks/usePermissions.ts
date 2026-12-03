@@ -4,7 +4,7 @@ import { hasCapability, canForemanWorkInZone, AppCapability } from '../constants
 
 export const usePermissions = () => {
   const { userProfile } = useAuth();
-  const role: UserRole = userProfile?.role ?? 'service_executive';
+  const role: UserRole = userProfile?.role ?? 'viewer';
   const section: ForemanSection | string = userProfile?.section ?? 'car';
 
   // 1. Classification Flags

@@ -9,6 +9,7 @@ import { CalloutBanner } from '../shared/CalloutBanner';
 import { VehicleCardSkeleton } from '../shared/VehicleCardSkeleton';
 import { sortWorkshopVehicles, getBayForTaskType } from '../../utils/vehicleUtils';
 import { useAdvisorInspection } from '../../hooks/useAdvisorInspection';
+import { usePermissions } from '../../hooks/usePermissions';
 import { usePinnedVehicles } from '../../hooks/usePinnedVehicles';
 import { useTheme } from '../../context/ThemeContext';
 import { Vehicle, VehicleTask } from '../../types/vehicle';
@@ -28,6 +29,7 @@ export const AdvisorInspectionView: React.FC = React.memo(() => {
     workshopMode,
   } = useAdvisorInspection();
   const { colors, isDark } = useTheme();
+  const { displayName } = usePermissions();
   const { togglePin, isPinned } = usePinnedVehicles();
   const [pendingHandover, setPendingHandover] = useState<{
     id: string;
@@ -50,7 +52,7 @@ export const AdvisorInspectionView: React.FC = React.memo(() => {
     if (pendingHandover && canFinishJob && !isHandingOver) {
       setIsHandingOver(true);
       try {
-        const success = await finishVehicleJobSheet(pendingHandover.id, 'Service Advisor');
+        const success = await finishVehicleJobSheet(pendingHandover.id, displayName || 'Service Advisor');
         if (success) {
           setPendingHandover(null);
         }

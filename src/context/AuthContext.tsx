@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import { supabase, isSupabaseConnected } from '../lib/supabase';
 import { UserRole, ForemanSection } from '../types/vehicle';
 import { calculateTrialInfo, TrialInfo } from '../utils/trialUtils';
+import { clearPinnedCache } from '../hooks/usePinnedVehicles';
 
 export interface WorkplaceRecord {
   id: string;
@@ -57,6 +58,46 @@ export const DEFAULT_WORKPLACES: WorkplaceRecord[] = [
 ];
 
 const CACHED_PROFILE_KEY = 'um_cached_user_profile';
+const CACHED_WORKPLACES_KEY = 'um_cached_workplaces';
+
+const getCachedWorkplaces = (): WorkplaceRecord[] => {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const stored = window.localStorage.getItem(CACHED_WORKPLACES_KEY);
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    }
+  } catch { /* ignore */ }
+  return DEFAULT_WORKPLACES;
+};
+
+const setCachedWorkplaces = (branches: WorkplaceRecord[]) => {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage && branches.length > 0) {
+      window.localStorage.setItem(CACHED_WORKPLACES_KEY, JSON.stringify(branches));
+    }
+  } catch { /* ignore */ }
+};
+
+const claimSessionToken = async (client: any, userId: string, token: string): Promise<void> => {
+  try {
+    const { error: rpcErr } = await client.rpc('register_active_session', { p_token: token });
+    if (!rpcErr) return;
+  } catch { /* fall through to direct update fallback */ }
+  try {
+    await client
+      .from('user_profiles')
+      .update({
+        active_session_token: token,
+        active_session_tokens: [token],
+      })
+      .eq('id', userId);
+  } catch (err) {
+    console.warn('[AuthContext] Failed to claim session token in DB:', err);
+  }
+};
 
 const getCachedProfile = (): UserProfile | null => {
   try {
@@ -156,7 +197,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const cached = getCachedProfile();
     return cached?.branch_id || 'orugodawatta_sec5';
   });
-  const [availableBranches, setAvailableBranches] = useState<WorkplaceRecord[]>(DEFAULT_WORKPLACES);
+  const [availableBranches, setAvailableBranches] = useState<WorkplaceRecord[]>(() => getCachedWorkplaces());
 
   // In-flight request deduplication map to collapse simultaneous calls into 1 network roundtrip
   const inFlightProfileRef = useRef<Map<string, Promise<UserProfile | null>>>(new Map());
@@ -174,8 +215,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         .order('name', { ascending: true });
 
       if (!error && data && data.length > 0) {
-        setAvailableBranches(data as WorkplaceRecord[]);
-        setActiveBranchId(prev => (prev ? prev : data[0].id));
+        const branches = data as WorkplaceRecord[];
+        setAvailableBranches(branches);
+        setCachedWorkplaces(branches);
+        setActiveBranchId(prev => (prev ? prev : branches[0].id));
       }
     } catch (err) {
       console.warn('[AuthContext] workplaces fetch failed:', err);
@@ -239,6 +282,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       inFlightProfileRef.current.clear();
       currentSessionTokenRef.current = null;
       clearDeviceSessionToken();
+      clearPinnedCache();
       if (typeof window !== 'undefined' && window.localStorage) {
         // Scope localStorage cleanup to this project's Supabase auth token prefix
         let sbPrefix: string | null = null;
@@ -294,7 +338,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         console.warn('[AuthContext] Safety timeout reached, releasing isAuthLoading');
         setIsAuthLoading(false);
       }
-    }, 3500);
+    }, 8000);
 
     const client = supabase;
     // Check existing session
@@ -302,9 +346,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       .then(async ({ data: { session } }) => {
         if (!isMounted) return;
         if (session?.user) {
-          // Fetch workplaces for the branch switcher only for authenticated sessions
-          fetchWorkplaces();
-
           // Verify with Supabase Auth server: only sign out if server explicitly returns 401/403 (revoked/expired)
           try {
             const { data: { user: verifiedUser }, error: verifyError } = await client.auth.getUser();
@@ -328,40 +369,48 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           }
 
           try {
-            const profile = await fetchProfile(session.user.id);
-            if (isMounted && profile) {
+            const [, profile] = await Promise.all([
+              fetchWorkplaces(),
+              fetchProfile(session.user.id),
+            ]);
+
+            if (!isMounted) return;
+
+            if (!profile) {
+              // Avoid trapping valid GoTrue session on LoginScreen with null profile
+              const cached = getCachedProfile();
+              if (cached && cached.id === session.user.id) {
+                setUserProfile(cached);
+                if (cached.branch_id) setActiveBranchId(cached.branch_id);
+              } else {
+                setEvictionMessage('Unable to load your user profile. Please sign in again.');
+                await client.auth.signOut({ scope: 'local' });
+                setUser(null);
+                setUserProfile(null);
+                return;
+              }
+            } else {
               // Verify session exclusivity on startup
               const storedToken = getDeviceSessionToken();
               const validTokens: string[] = Array.isArray(profile.active_session_tokens)
                 ? profile.active_session_tokens
                 : profile.active_session_token ? [profile.active_session_token] : [];
 
-              if (validTokens.length > 0) {
-                if (storedToken && !validTokens.includes(storedToken)) {
-                  console.warn('[AuthContext] Stale session on startup (local token not in active list). Evicting.');
-                  await client.auth.signOut({ scope: 'local' });
-                  if (isMounted) {
-                    setUser(null);
-                    setUserProfile(null);
-                  }
-                  return;
-                } else if (!storedToken) {
-                  // Adopt the newest active token if available
-                  const tokenToAdopt = validTokens[0] || rotateDeviceSessionToken();
-                  setDeviceSessionToken(tokenToAdopt);
-                  currentSessionTokenRef.current = tokenToAdopt;
-                } else {
-                  currentSessionTokenRef.current = storedToken;
+              if (validTokens.length > 0 && storedToken && !validTokens.includes(storedToken)) {
+                console.warn('[AuthContext] Stale session on startup (local token not in active list). Evicting.');
+                await client.auth.signOut({ scope: 'local' });
+                if (isMounted) {
+                  setUser(null);
+                  setUserProfile(null);
                 }
+                return;
+              } else if (storedToken && validTokens.includes(storedToken)) {
+                currentSessionTokenRef.current = storedToken;
               } else {
-                // First session setup: register fresh token
+                // Fresh browser/context without local token: claim a new token so parallel limits are enforced
                 const freshToken = rotateDeviceSessionToken();
                 currentSessionTokenRef.current = freshToken;
-                try {
-                  await client.rpc('register_active_session', { p_token: freshToken });
-                } catch {
-                  await client.from('user_profiles').update({ active_session_token: freshToken }).eq('id', session.user.id);
-                }
+                await claimSessionToken(client, session.user.id, freshToken);
               }
 
               setUserProfile(profile);
@@ -388,20 +437,26 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       if (event === 'SIGNED_IN' && session?.user) {
         if (isSigningInRef.current) return;
         const signedInUser = session.user;
-        // Adopt the shared browser token if present so multi-tab sign-ins do not self-evict
+        // Adopt shared browser token if present, or prepare to claim a fresh token
         const sharedToken = getSharedDeviceSessionToken();
         if (sharedToken) {
           setDeviceSessionToken(sharedToken);
           currentSessionTokenRef.current = sharedToken;
-        } else {
-          currentSessionTokenRef.current = null;
         }
         setUser(signedInUser);
         setTimeout(async () => {
           if (!isMounted || isSigningInRef.current) return;
-          fetchWorkplaces();
-          const profile = await fetchProfile(signedInUser.id);
-          if (isMounted && profile) {
+          const [, profile] = await Promise.all([
+            fetchWorkplaces(),
+            fetchProfile(signedInUser.id),
+          ]);
+          if (!isMounted || isSigningInRef.current) return;
+          if (!sharedToken) {
+            const freshToken = rotateDeviceSessionToken();
+            currentSessionTokenRef.current = freshToken;
+            await claimSessionToken(client, signedInUser.id, freshToken);
+          }
+          if (profile) {
             setUserProfile(profile);
             if (profile.branch_id) setActiveBranchId(profile.branch_id);
           }
@@ -542,29 +597,20 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         profileMemoryCache.delete(res.data.user.id);
         inFlightProfileRef.current.delete(res.data.user.id);
 
-        // Fetch profile before registering session token so any Realtime update doesn't race the profile lookup
-        fetchWorkplaces();
-        const profile = await fetchProfile(res.data.user.id);
+        // Fetch workplaces & profile before registering session token so trial & profile checks stay synchronized
+        const [, profile] = await Promise.all([
+          fetchWorkplaces(),
+          fetchProfile(res.data.user.id),
+        ]);
         if (!profile) {
+          await supabase.auth.signOut({ scope: 'local' });
           return { error: 'No user profile found. Please ensure a profile exists in user_profiles.' };
         }
 
-        // Rotate device session token and claim via RPC
+        // Rotate device session token and claim via RPC (or dual-column fallback)
         const freshToken = rotateDeviceSessionToken();
         currentSessionTokenRef.current = freshToken;
-
-        try {
-          const { error: rpcErr } = await supabase.rpc('register_active_session', { p_token: freshToken });
-          if (rpcErr) {
-            // Fallback direct update if RPC not present
-            await supabase
-              .from('user_profiles')
-              .update({ active_session_token: freshToken })
-              .eq('id', res.data.user.id);
-          }
-        } catch (claimErr) {
-          console.warn('[AuthContext] Failed to claim active_session_token in DB:', claimErr);
-        }
+        await claimSessionToken(supabase, res.data.user.id, freshToken);
 
         setUser(res.data.user);
         setUserProfile(profile);

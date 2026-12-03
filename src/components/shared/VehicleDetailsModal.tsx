@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, TextInput, Platform } from 'react-native';
 import { useVehicleState, useVehicleDispatch } from '../../context/VehicleContext';
 import { useUI } from '../../context/UIContext';
@@ -37,6 +37,12 @@ export const VehicleDetailsModal: React.FC = () => {
   const { colors, isDark } = useTheme();
 
   const [isEditing, setIsEditing] = useState<boolean>(false);
+  const isEditingRef = useRef<boolean>(false);
+  const prevSelectedIdRef = useRef<string | null>(selectedVehicle?.id ?? null);
+  useEffect(() => {
+    isEditingRef.current = isEditing;
+  }, [isEditing]);
+
   const [editPlate, setEditPlate] = useState<string>(() => selectedVehicle?.vehicle_no || '');
   const [selectedTasks, setSelectedTasks] = useState<TaskType[]>(() =>
     selectedVehicle ? selectedVehicle.tasks.filter(t => t.is_required).map(t => t.task_type) : []
@@ -59,22 +65,34 @@ export const VehicleDetailsModal: React.FC = () => {
   const [localUrgentNote, setLocalUrgentNote] = useState<string>(() => selectedVehicle?.urgent_note || '');
 
   useEffect(() => {
-    if (selectedVehicle) {
-      const activeTaskTypes = selectedVehicle.tasks
-        .filter(t => t.is_required)
-        .map(t => t.task_type);
-      setEditPlate(selectedVehicle.vehicle_no);
-      setSelectedTasks(activeTaskTypes);
-      setRemarks(selectedVehicle.remarks || '');
-      setTechnicianName(selectedVehicle.technician_name || '');
-      setAssignedAdvisor(selectedVehicle.assigned_advisor || '');
-      setVehicleType((selectedVehicle.vehicle_type as VehicleCategoryType) || null);
-      setIsBooking(Boolean(selectedVehicle.is_booking));
-      setHasAdditionalRepairs(Boolean(selectedVehicle.has_additional_repairs));
+    if (!selectedVehicle) {
+      prevSelectedIdRef.current = null;
       setIsEditing(false);
-      setLocalIsUrgent(selectedVehicle.is_urgent || false);
-      setLocalUrgentNote(selectedVehicle.urgent_note || '');
+      return;
     }
+
+    const isDifferentVehicle = selectedVehicle.id !== prevSelectedIdRef.current;
+    prevSelectedIdRef.current = selectedVehicle.id;
+
+    // Never wipe unsaved form inputs when a background Realtime update arrives mid-edit
+    if (!isDifferentVehicle && isEditingRef.current && !selectedVehicle.is_finished) {
+      return;
+    }
+
+    const activeTaskTypes = selectedVehicle.tasks
+      .filter(t => t.is_required)
+      .map(t => t.task_type);
+    setEditPlate(selectedVehicle.vehicle_no);
+    setSelectedTasks(activeTaskTypes);
+    setRemarks(selectedVehicle.remarks || '');
+    setTechnicianName(selectedVehicle.technician_name || '');
+    setAssignedAdvisor(selectedVehicle.assigned_advisor || '');
+    setVehicleType((selectedVehicle.vehicle_type as VehicleCategoryType) || null);
+    setIsBooking(Boolean(selectedVehicle.is_booking));
+    setHasAdditionalRepairs(Boolean(selectedVehicle.has_additional_repairs));
+    setIsEditing(false);
+    setLocalIsUrgent(selectedVehicle.is_urgent || false);
+    setLocalUrgentNote(selectedVehicle.urgent_note || '');
   }, [selectedVehicle]);
 
   if (!selectedVehicle) return null;

@@ -76,10 +76,10 @@ export const auditService = {
         query = query.eq('branch_id', branchId);
       }
       if (startDate) {
-        query = query.gte('created_at', startDate);
+        query = query.gte('action_timestamp', startDate);
       }
       if (endDate) {
-        query = query.lte('created_at', endDate);
+        query = query.lte('action_timestamp', endDate);
       }
       if (category && category !== 'all') {
         const categoryActionMap: Record<string, string[]> = {
@@ -87,10 +87,10 @@ export const auditService = {
           urgency: ['URGENCY_MODIFIED'],
           plate: ['PLATE_MODIFIED'],
           remarks: ['REMARKS_MODIFIED'],
-          transfers: ['BAY_TRANSFERRED', 'SECTION_TRANSFER', 'TECH_REASSIGNED'],
+          transfers: ['BAY_TRANSFERRED', 'SECTION_TRANSFER'],
           intake_delete: ['VEHICLE_CREATED', 'DELETE_VEHICLE'],
           completions: ['JOB_COMPLETED', 'TASK_COMPLETED'],
-          users: ['USER_ROLE_CHANGED', 'USER_UPDATED'],
+          users: ['USER_ROLE_CHANGED'],
         };
         const targetActions = categoryActionMap[category];
         if (targetActions && targetActions.length > 0) {
@@ -98,12 +98,15 @@ export const auditService = {
         }
       }
       if (search && search.trim()) {
-        const s = search.trim();
-        query = query.or(`vehicle_no.ilike.%${s}%,action.ilike.%${s}%,actor_name.ilike.%${s}%`);
+        // Strip PostgREST `.or(...)` syntax delimiters to prevent malformed filter errors
+        const s = search.trim().replace(/[,()"'\\]/g, ' ').trim();
+        if (s) {
+          query = query.or(`vehicle_no.ilike.%${s}%,action.ilike.%${s}%,actor_name.ilike.%${s}%`);
+        }
       }
 
       const { data, count, error } = await query
-        .order('created_at', { ascending: false })
+        .order('action_timestamp', { ascending: false })
         .range(offset, offset + limit - 1);
 
       if (error) throw error;
@@ -171,7 +174,7 @@ export const auditService = {
       const row = [
         entry.id,
         timeStr,
-        entry.branch_id.toUpperCase(),
+        (entry.branch_id || 'UNKNOWN').toUpperCase(),
         entry.vehicle_no || '--',
         entry.action,
         entry.actor_name || 'Staff',

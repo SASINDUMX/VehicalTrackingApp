@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import { Vehicle, BayZone } from '../types/vehicle';
-import { getBreakOverlap, getSriLankaTodayString, getSriLankaDayStartISO, getSriLankaDayEndISO, getSriLankaDateString } from './workshopHoursUtils';
+import { getBreakOverlap, getSriLankaTodayString, getSriLankaDayStartISO, getSriLankaDayEndISO, getSriLankaMonthsAgoDateString } from './workshopHoursUtils';
 import { getStageTiming, getTaskTypeForBay, formatDurationString, getEffectiveTechnicianName } from './vehicleUtils';
 
 export interface BayKPI {
@@ -103,24 +103,32 @@ export const formatFirstInTime = (isoString?: string | null): string => {
  * Returns the effective completion date (either v.completed_at or the moment it entered the inspection zone).
  */
 export const getVehicleEffectiveCompletion = (v: Vehicle): { isEffectiveDone: boolean; effectiveCompletionDate: Date | null } => {
-  // Dispatched to inspection zone marks the definitive end of all vehicle time calculations
-  const inspLog = (v.stage_logs || []).find(l => l.to_zone === 'inspection');
-  if (inspLog?.entered_at) {
-    const d = new Date(inspLog.entered_at);
-    if (!Number.isNaN(d.getTime())) {
-      return { isEffectiveDone: true, effectiveCompletionDate: d };
-    }
-  }
-
-  if (v.current_zone === 'inspection') {
-    return { isEffectiveDone: true, effectiveCompletionDate: new Date() };
-  }
-
   if (v.is_finished && v.completed_at) {
     const d = new Date(v.completed_at);
     if (!Number.isNaN(d.getTime())) {
       return { isEffectiveDone: true, effectiveCompletionDate: d };
     }
+  }
+
+  if (v.effective_completed_at) {
+    const d = new Date(v.effective_completed_at);
+    if (!Number.isNaN(d.getTime())) {
+      return { isEffectiveDone: true, effectiveCompletionDate: d };
+    }
+  }
+
+  // Only treat inspection logs as effective completion if currently in inspection (not reworked back to a bay)
+  if (v.current_zone === 'inspection') {
+    const latestInspLog = [...(v.stage_logs || [])]
+      .reverse()
+      .find(l => l.to_zone === 'inspection' && l.entered_at);
+    if (latestInspLog?.entered_at) {
+      const d = new Date(latestInspLog.entered_at);
+      if (!Number.isNaN(d.getTime())) {
+        return { isEffectiveDone: true, effectiveCompletionDate: d };
+      }
+    }
+    return { isEffectiveDone: true, effectiveCompletionDate: new Date() };
   }
 
   return { isEffectiveDone: false, effectiveCompletionDate: null };
@@ -140,8 +148,7 @@ export const filterVehiclesForReport = (
   const slParts = slTodayStr.split('-').map(Number);
   const firstOfMonthStr = `${slParts[0]}-${String(slParts[1]).padStart(2, '0')}-01`;
   const startOfMonth = new Date(getSriLankaDayStartISO(firstOfMonthStr));
-  const past3Mo = new Date(slParts[0], slParts[1] - 1 - 3, slParts[2]);
-  const startOf3Months = new Date(getSriLankaDayStartISO(getSriLankaDateString(past3Mo)));
+  const startOf3Months = new Date(getSriLankaDayStartISO(getSriLankaMonthsAgoDateString(3, now)));
 
   return vehicles.filter(v => {
     // 1. Date Filter
@@ -153,11 +160,13 @@ export const filterVehiclesForReport = (
     if (datePreset === '7days' && intakeDate < startOf7Days) return false;
     if (datePreset === 'month' && intakeDate < startOfMonth) return false;
     if (datePreset === '3months' && intakeDate < startOf3Months) return false;
-    if (datePreset === 'custom' && customDateRange?.start) {
-      const customStartIso = getSriLankaDayStartISO(customDateRange.start);
-      if (customStartIso) {
-        const customStart = new Date(customStartIso);
-        if (!Number.isNaN(customStart.getTime()) && intakeDate < customStart) return false;
+    if (datePreset === 'custom' && customDateRange) {
+      if (customDateRange.start) {
+        const customStartIso = getSriLankaDayStartISO(customDateRange.start);
+        if (customStartIso) {
+          const customStart = new Date(customStartIso);
+          if (!Number.isNaN(customStart.getTime()) && intakeDate < customStart) return false;
+        }
       }
       if (customDateRange.end) {
         const customEndIso = getSriLankaDayEndISO(customDateRange.end);
@@ -578,23 +587,25 @@ export const exportServiceLogsToCSV = (
   const streamPrefix = reportStream === 'repairs' ? 'UML-REPAIRS' : 'UML-RPT';
   const batchRefId = `${streamPrefix}-${dateStr}-${timeParts}-V${vehicles.length}`;
 
+  const quoteCsvLine = (text: string) => `"${text.replace(/"/g, '""')}"`;
+
   const rows: string[] = [];
   // Title & Metadata
   const reportTitle = reportStream === 'repairs'
     ? 'UNITED MOTORS - MAJOR REPAIRS & SPARE PARTS HOLDING LOG'
     : 'UNITED MOTORS - ONE-DAY SERVICE LOGS REPORT';
-  rows.push(`"${reportTitle}"`);
-  rows.push(`"Batch Reference: ${batchRefId}"`);
-  rows.push(`"Stream: ${reportStream === 'repairs' ? 'Major Repairs & Spare Parts Holding' : 'Workshop'}"`);
-  rows.push(`"Generated At: ${now.toLocaleString('en-US', { timeZone: 'Asia/Colombo' })}"`);
-  rows.push(`"Applied Filters: ${datePresetLabel}"`);
-  rows.push(`"Total Records: ${vehicles.length}"`);
+  rows.push(quoteCsvLine(reportTitle));
+  rows.push(quoteCsvLine(`Batch Reference: ${batchRefId}`));
+  rows.push(quoteCsvLine(`Stream: ${reportStream === 'repairs' ? 'Major Repairs & Spare Parts Holding' : 'Workshop'}`));
+  rows.push(quoteCsvLine(`Generated At: ${now.toLocaleString('en-US', { timeZone: 'Asia/Colombo' })}`));
+  rows.push(quoteCsvLine(`Applied Filters: ${datePresetLabel}`));
+  rows.push(quoteCsvLine(`Total Records: ${vehicles.length}`));
   if (kpis && reportStream === 'general') {
     const onHoldTxt = kpis.onHoldCount !== undefined ? `, ${kpis.onHoldCount} On Hold` : '';
-    rows.push(`"Summary: ${kpis.completedCount ?? 0} Completed, ${kpis.inProgressCount ?? 0} In Progress, ${kpis.bookingCount ?? 0} Bookings${onHoldTxt}"`);
-    rows.push(`"Bay Velocity - Workshop: Bay Gross Avg Stay Time ${formatDuration(kpis.workshopBay?.avgStageSec ?? 0)}, Bay Avg Active Time ${formatDuration(kpis.workshopBay?.avgActiveSec ?? 0)} (${kpis.workshopBay?.vehicleCount ?? 0} vehicles) | Alignment: Bay Gross Avg Stay Time ${formatDuration(kpis.alignmentBay?.avgStageSec ?? 0)}, Bay Avg Active Time ${formatDuration(kpis.alignmentBay?.avgActiveSec ?? 0)} (${kpis.alignmentBay?.vehicleCount ?? 0} vehicles) | Hoist: Bay Gross Avg Stay Time ${formatDuration(kpis.hoistBay?.avgStageSec ?? 0)}, Bay Avg Active Time ${formatDuration(kpis.hoistBay?.avgActiveSec ?? 0)} (${kpis.hoistBay?.vehicleCount ?? 0} vehicles)"`);
+    rows.push(quoteCsvLine(`Summary: ${kpis.completedCount ?? 0} Completed, ${kpis.inProgressCount ?? 0} In Progress, ${kpis.bookingCount ?? 0} Bookings${onHoldTxt}`));
+    rows.push(quoteCsvLine(`Bay Velocity - Workshop: Bay Gross Avg Stay Time ${formatDuration(kpis.workshopBay?.avgStageSec ?? 0)}, Bay Avg Active Time ${formatDuration(kpis.workshopBay?.avgActiveSec ?? 0)} (${kpis.workshopBay?.vehicleCount ?? 0} vehicles) | Alignment: Bay Gross Avg Stay Time ${formatDuration(kpis.alignmentBay?.avgStageSec ?? 0)}, Bay Avg Active Time ${formatDuration(kpis.alignmentBay?.avgActiveSec ?? 0)} (${kpis.alignmentBay?.vehicleCount ?? 0} vehicles) | Hoist: Bay Gross Avg Stay Time ${formatDuration(kpis.hoistBay?.avgStageSec ?? 0)}, Bay Avg Active Time ${formatDuration(kpis.hoistBay?.avgActiveSec ?? 0)} (${kpis.hoistBay?.vehicleCount ?? 0} vehicles)`));
   } else if (reportStream === 'repairs') {
-    rows.push(`"Summary: ${vehicles.length} Vehicle(s) in Major Repairs & Parts Holding"`);
+    rows.push(quoteCsvLine(`Summary: ${vehicles.length} Vehicle(s) in Major Repairs & Parts Holding`));
   }
   rows.push(''); // Empty line
 
@@ -1315,7 +1326,7 @@ export const exportServiceLogsToPDF = (
             <div>Batch Ref: <span class="batch-badge">${safeBatchRefId}</span></div>
             <div style="margin-top: 3px;">Stream: <span class="meta-highlight">${reportStream === 'repairs' ? 'Major Repairs & Parts Holding' : 'Workshop'}</span></div>
             <div style="margin-top: 3px;">Report Filter: <span class="meta-highlight">${safeDatePresetLabel}</span></div>
-            <div>Generated: <span class="meta-highlight">${new Date().toLocaleString()}</span></div>
+            <div>Generated: <span class="meta-highlight">${new Date().toLocaleString('en-US', { timeZone: 'Asia/Colombo' })}</span></div>
             <div>Total Vehicles: <span class="meta-highlight">${vehicles.length}</span></div>
           </div>
         </div>
@@ -1443,7 +1454,7 @@ export const exportServiceLogsToPDF = (
           </tbody>
           <tfoot style="display: table-footer-group;">
             <tr style="background: #f8fafc;">
-              <td colspan="26" style="padding: 4px 10px; font-size: 8px; font-weight: 600; color: #64748b; border-top: 1px solid #cbd5e1; border-bottom: none;">
+              <td colspan="27" style="padding: 4px 10px; font-size: 8px; font-weight: 600; color: #64748b; border-top: 1px solid #cbd5e1; border-bottom: none;">
                 <div style="display: flex; justify-content: space-between; align-items: center;">
                   <span>UNITED MOTORS LANKA PLC — Service & Telemetry Audit Log (${safeDatePresetLabel})</span>
                   <span style="font-family: monospace; font-size: 8px; color: #94a3b8;">Batch Ref: ${safeBatchRefId}</span>

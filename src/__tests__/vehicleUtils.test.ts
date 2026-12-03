@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeVehicleTimersMap,
   filterReadyInspectionVehicles,
   getEffectiveTechnicianName,
   getStageTiming,
@@ -216,5 +217,65 @@ describe('vehicleUtils & timelineUtils', () => {
       'repairs'
     );
     expect(repairReady.map(v => v.vehicle_no)).toEqual(['REP-100']);
+  });
+
+  it('deducts shift breaks from queueInSeconds so idle + active never exceed totalStageSeconds', () => {
+    // 09:30 SLST (04:00Z) -> work started 10:05 SLST (04:35Z) spans Morning Tea (09:45-10:00 SLST = 15m)
+    // exited 10:15 SLST (04:45Z) -> gross 45m, net stage 30m, queueIn 20m, active 10m
+    const res = getStageTiming(
+      '2026-11-28T04:00:00.000Z',
+      '2026-11-28T04:35:00.000Z',
+      '2026-11-28T04:45:00.000Z'
+    );
+    expect(res.breakSeconds).toBe(900);
+    expect(res.totalStageSeconds).toBe(1800);
+    expect(res.queueInSeconds).toBe(1200);
+    expect(res.activeSeconds).toBe(600);
+    expect(res.idleSeconds + res.activeSeconds).toBeLessThanOrEqual(res.totalStageSeconds);
+  });
+
+  it('ignores stale Pass 1 task completion on Pass 2 rework and freezes paused timers', () => {
+    const pass2Vehicle: Vehicle = {
+      ...baseVehicle(),
+      id: 'veh-p2',
+      current_zone: 'workshop',
+      tasks: [
+        {
+          id: 't1',
+          vehicle_id: 'veh-p2',
+          task_name: 'General Service',
+          task_type: 'general_service',
+          is_required: true,
+          is_completed: true,
+          completed_at: '2026-11-28T03:40:00.000Z', // Pass 1 completion before Pass 2 entry
+        },
+      ],
+      stage_logs: [
+        {
+          id: 'l2',
+          vehicle_id: 'veh-p2',
+          from_zone: 'alignment',
+          to_zone: 'workshop',
+          visit_number: 2,
+          entered_at: '2026-11-28T03:50:00.000Z',
+          work_started_at: '2026-11-28T03:52:00.000Z',
+          exited_at: null,
+          duration_seconds: 0,
+          idle_seconds: 120,
+        },
+      ],
+    };
+
+    const pausedVehicle: Vehicle = {
+      ...pass2Vehicle,
+      id: 'veh-paused',
+      is_paused: true,
+      paused_at: '2026-11-28T03:53:00.000Z',
+    };
+
+    const now = new Date('2026-11-28T03:55:00.000Z'); // 09:25 SLST (outside breaks)
+    const map = computeVehicleTimersMap([pass2Vehicle, pausedVehicle], now);
+    expect(map['veh-p2']).toBe('3m 00s'); // counts from Pass 2 work_started_at (03:52 -> 03:55), NOT Pass 1 completed_at (03:40)
+    expect(map['veh-paused']).toBe('⏸ HOLD · 1m 00s'); // frozen at paused_at (03:53 - 03:52)
   });
 });

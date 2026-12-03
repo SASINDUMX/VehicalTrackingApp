@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -29,7 +29,7 @@ import { useUI } from '../../context/UIContext';
 import { auditService } from '../../services/auditService';
 import { AuditLogEntry, AuditActionCategory } from '../../types/audit';
 import { DateFilterPreset, getDatePresetRangeDescription } from '../../utils/reportExportUtils';
-import { getSriLankaTodayString, getSriLankaDateString, getSriLankaDayStartISO, getSriLankaDayEndISO } from '../../utils/workshopHoursUtils';
+import { getSriLankaTodayString, getSriLankaDateString, getSriLankaDayStartISO, getSriLankaDayEndISO, getSriLankaMonthsAgoDateString } from '../../utils/workshopHoursUtils';
 import { LicensePlate } from '../shared/LicensePlate';
 import { EmptyStateCard } from '../shared/EmptyStateCard';
 import { ThemeDatePicker } from '../shared/ThemeDatePicker';
@@ -134,9 +134,7 @@ export const AuditTrailView: React.FC = () => {
       setCustomDate(firstOfMonthStr);
       setCustomEndDate(todayStr);
     } else if (presetId === '3months') {
-      const slParts = todayStr.split('-').map(Number);
-      const past3Mo = new Date(slParts[0], slParts[1] - 1 - 3, slParts[2]);
-      setCustomDate(getSriLankaDateString(past3Mo));
+      setCustomDate(getSriLankaMonthsAgoDateString(3, now));
       setCustomEndDate(todayStr);
     }
     setDatePreset(presetId);
@@ -176,7 +174,10 @@ export const AuditTrailView: React.FC = () => {
     return { startDate: start, endDate: end };
   }, [customDate, customEndDate]);
 
+  const auditFetchSeqRef = useRef<number>(0);
+
   const loadAuditLogs = useCallback(async () => {
+    const seq = ++auditFetchSeqRef.current;
     setIsLoading(true);
     try {
       const res = await auditService.fetchAuditLogs({
@@ -188,14 +189,18 @@ export const AuditTrailView: React.FC = () => {
         limit: AUDIT_PAGE_SIZE,
         offset: page * AUDIT_PAGE_SIZE,
       });
+      if (seq !== auditFetchSeqRef.current) return;
       setAuditLogs(res.entries);
       setTotalCount(res.totalCount);
     } catch (err) {
+      if (seq !== auditFetchSeqRef.current) return;
       console.error('[AuditTrailView] fetch error:', err);
       setAuditLogs([]);
       setTotalCount(0);
     } finally {
-      setIsLoading(false);
+      if (seq === auditFetchSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [branchFilter, startDate, endDate, appliedSearch, actionCategory, page]);
 
@@ -227,11 +232,33 @@ export const AuditTrailView: React.FC = () => {
     setPage(0);
   };
 
-  const handleExportCSV = () => {
-    auditService.exportAuditLogsToCSV(
-      auditLogs,
-      `UnitedMotors_ActivityAuditLog_${branchFilter.toUpperCase()}`
-    );
+  const handleExportCSV = async () => {
+    const prefix = `UnitedMotors_ActivityAuditLog_${(branchFilter || 'ALL').toUpperCase()}`;
+    if (totalCount <= auditLogs.length && page === 0) {
+      auditService.exportAuditLogsToCSV(auditLogs, prefix);
+      return;
+    }
+
+    // Fetch all matching pages (capped at 5000 entries) so CSV matches active filters rather than only current 25 rows
+    const pageLimit = 1000;
+    const maxExportRows = 5000;
+    const collected: AuditLogEntry[] = [];
+    for (let offset = 0; offset < maxExportRows; offset += pageLimit) {
+      const batch = await auditService.fetchAuditLogs({
+        branchId: branchFilter === 'all' ? undefined : branchFilter,
+        startDate: startDate || undefined,
+        endDate: endDate || undefined,
+        search: appliedSearch,
+        category: actionCategory,
+        limit: pageLimit,
+        offset,
+      });
+      collected.push(...batch.entries);
+      if (batch.entries.length < pageLimit || collected.length >= batch.totalCount) {
+        break;
+      }
+    }
+    auditService.exportAuditLogsToCSV(collected.length > 0 ? collected : auditLogs, prefix);
   };
 
   const totalPages = Math.ceil(totalCount / AUDIT_PAGE_SIZE);
@@ -459,6 +486,7 @@ export const AuditTrailView: React.FC = () => {
             const dateObj = new Date(displayIso);
             const formattedTime = !Number.isNaN(dateObj.getTime())
               ? dateObj.toLocaleString('en-US', {
+                  timeZone: 'Asia/Colombo',
                   month: 'short',
                   day: 'numeric',
                   year: 'numeric',
@@ -486,7 +514,7 @@ export const AuditTrailView: React.FC = () => {
                     <View style={[styles.facilityPill, { backgroundColor: colors.primaryDim, borderColor: colors.primaryBorder }]}>
                       <MapPin size={10} color={colors.primaryLight} />
                       <Text style={[styles.facilityPillText, { color: colors.primaryLight }]}>
-                        {availableBranches.find(b => b.id === entry.branch_id)?.code || entry.branch_id.toUpperCase()}
+                        {availableBranches.find(b => b.id === entry.branch_id)?.code || (entry.branch_id || 'N/A').toUpperCase()}
                       </Text>
                     </View>
 

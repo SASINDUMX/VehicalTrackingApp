@@ -20,7 +20,7 @@ import {
   exportServiceLogsToCSV,
   exportServiceLogsToPDF,
 } from '../../utils/reportExportUtils';
-import { getSriLankaTodayString, getSriLankaDateString, getSriLankaDayStartISO, getSriLankaDayEndISO } from '../../utils/workshopHoursUtils';
+import { getSriLankaTodayString, getSriLankaDateString, getSriLankaDayStartISO, getSriLankaDayEndISO, getSriLankaMonthsAgoDateString } from '../../utils/workshopHoursUtils';
 import { ReportsFilterBar } from './ReportsFilterBar';
 import { ReportsKPIGrid } from './ReportsKPIGrid';
 import { ReportsTableView } from './ReportsTableView';
@@ -97,9 +97,7 @@ export const ServiceReportsModal: React.FC = () => {
       setCustomDate(firstOfMonthStr);
       setCustomEndDate(todayStr);
     } else if (presetId === '3months') {
-      const slParts = todayStr.split('-').map(Number);
-      const past3Mo = new Date(slParts[0], slParts[1] - 1 - 3, slParts[2]);
-      setCustomDate(getSriLankaDateString(past3Mo));
+      setCustomDate(getSriLankaMonthsAgoDateString(3, now));
       setCustomEndDate(todayStr);
     }
     setDatePreset(presetId);

@@ -66,6 +66,19 @@ export const getSriLankaDateString = (d: Date): string => {
 };
 
 /**
+ * Returns a YYYY-MM-DD calendar date N months prior in Asia/Colombo without local-TZ drift.
+ */
+export const getSriLankaMonthsAgoDateString = (monthsAgo: number, now: Date = new Date()): string => {
+  const slToday = getSriLankaTodayString(now);
+  const [y, m, d] = slToday.split('-').map(Number);
+  const utc = new Date(Date.UTC(y, m - 1 - monthsAgo, d));
+  const year = utc.getUTCFullYear();
+  const month = String(utc.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(utc.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+/**
  * Returns the exact beginning of a Sri Lanka calendar day (00:00:00.000+05:30) as an ISO string.
  * Resilient against YYYY-MM-DD, full ISO strings, or malformed inputs.
  */

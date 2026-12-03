@@ -1,7 +1,25 @@
 import { supabase, isSupabaseConnected } from '../lib/supabase';
 import { Vehicle, VehicleTask, StageLog, BayZone, TaskType, VehicleCategoryType } from '../types/vehicle';
 import { deduplicateTasks } from '../utils/vehicleUtils';
-import { getBreakOverlap, getSriLankaTodayString, getSriLankaDayStartISO, getSriLankaDayEndISO, getSriLankaDateString } from '../utils/workshopHoursUtils';
+import { getBreakOverlap, getSriLankaTodayString, getSriLankaDayStartISO, getSriLankaDayEndISO, getSriLankaDateString, getSriLankaMonthsAgoDateString } from '../utils/workshopHoursUtils';
+
+const isRpcMissingError = (err: { code?: string; message?: string } | null | undefined): boolean => {
+  if (!err) return false;
+  const msg = (err.message || '').toLowerCase();
+  return err.code === 'PGRST202' || err.code === '42883' || msg.includes('could not find the function');
+};
+
+const assertRpcSuccess = (rpcRes: unknown, fallbackError: string): void => {
+  if (rpcRes && typeof rpcRes === 'object' && 'success' in rpcRes && (rpcRes as any).success === false) {
+    const err = new Error(String((rpcRes as any).error || fallbackError)) as Error & {
+      status?: number;
+      isNonRetryable?: boolean;
+    };
+    err.status = 409;
+    err.isNonRetryable = true;
+    throw err;
+  }
+};
 
 /**
  * Standardized Selective Projection according to Rule 5.5:
@@ -199,6 +217,7 @@ export const vehicleService = {
     return {
       id: v.id as string,
       vehicle_no: v.vehicle_no as string,
+      branch_id: (v.branch_id as string) || undefined,
       current_zone: v.current_zone as BayZone,
       technician_name: (v.technician_name as string) || null,
       assigned_tech: (v.assigned_tech as string) || 'Unassigned',
@@ -230,7 +249,11 @@ export const vehicleService = {
   /**
    * Resilient fallback in case nested relational join encounters permission/schema cache delay.
    */
-  async _fallbackParallelFetch(filterString?: string, branchId?: string): Promise<Vehicle[]> {
+  async _fallbackParallelFetch(
+    filterString?: string,
+    branchId?: string,
+    dateBounds?: { startIso?: string; endIso?: string }
+  ): Promise<Vehicle[]> {
     const client = supabase;
     if (!client) return [];
 
@@ -240,6 +263,12 @@ export const vehicleService = {
     }
     if (branchId) {
       query = query.eq('branch_id', branchId);
+    }
+    if (dateBounds?.startIso) {
+      query = query.gte('intake_at', dateBounds.startIso);
+    }
+    if (dateBounds?.endIso) {
+      query = query.lte('intake_at', dateBounds.endIso);
     }
     const vRes = await query.order('created_at', { ascending: false });
     if (vRes.error) throw vRes.error;
@@ -312,12 +341,7 @@ export const vehicleService = {
 
     let query = client
       .from('vehicles')
-      .select(`
-        id, vehicle_no, current_zone, technician_name, assigned_tech, remarks, is_booking, has_additional_repairs, intake_at, completed_at, effective_completed_at,
-        is_finished, status, is_urgent, urgent_note, is_paused, paused_at, paused_seconds, pause_reason, branch_id, gross_tat_seconds, net_tat_seconds, total_break_seconds, created_at,
-        tasks:vehicle_tasks(id, vehicle_id, task_name, task_type, is_required, is_completed, completed_at, completed_by, created_at),
-        stage_logs(id, vehicle_id, from_zone, to_zone, visit_number, entered_at, work_started_at, work_completed_at, exited_at, duration_seconds, active_seconds, idle_seconds, break_seconds, moved_by, technician_name, stage_remarks, is_paused)
-      `)
+      .select(VEHICLE_SELECT_PROJECTION)
       .order('entered_at', { foreignTable: 'stage_logs', ascending: true });
 
     // Scope to branch first
@@ -327,35 +351,37 @@ export const vehicleService = {
 
     const now = new Date();
     const slTodayStr = getSriLankaTodayString(now);
+    let startBound: string | undefined;
+    let endBound: string | undefined;
 
     if (datePreset === 'today') {
-      const startOfToday = getSriLankaDayStartISO(slTodayStr);
-      query = query.gte('intake_at', startOfToday);
+      startBound = getSriLankaDayStartISO(slTodayStr);
+      query = query.gte('intake_at', startBound);
     } else if (datePreset === 'yesterday') {
       const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
       const slYesterdayStr = getSriLankaDateString(yesterday);
-      const startOfYesterday = getSriLankaDayStartISO(slYesterdayStr);
-      const endOfYesterday = getSriLankaDayEndISO(slYesterdayStr);
-      query = query.gte('intake_at', startOfYesterday).lte('intake_at', endOfYesterday);
+      startBound = getSriLankaDayStartISO(slYesterdayStr);
+      endBound = getSriLankaDayEndISO(slYesterdayStr);
+      query = query.gte('intake_at', startBound).lte('intake_at', endBound);
     } else if (datePreset === '7days') {
       const past7 = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-      const startOf7Days = getSriLankaDayStartISO(getSriLankaDateString(past7));
-      query = query.gte('intake_at', startOf7Days);
+      startBound = getSriLankaDayStartISO(getSriLankaDateString(past7));
+      query = query.gte('intake_at', startBound);
     } else if (datePreset === 'month') {
       const slParts = slTodayStr.split('-').map(Number);
       const firstOfMonthStr = `${slParts[0]}-${String(slParts[1]).padStart(2, '0')}-01`;
-      const startOfMonth = getSriLankaDayStartISO(firstOfMonthStr);
-      query = query.gte('intake_at', startOfMonth);
+      startBound = getSriLankaDayStartISO(firstOfMonthStr);
+      query = query.gte('intake_at', startBound);
     } else if (datePreset === '3months') {
-      const slParts = slTodayStr.split('-').map(Number);
-      const past3Mo = new Date(slParts[0], slParts[1] - 1 - 3, slParts[2]);
-      const startOf3Months = getSriLankaDayStartISO(getSriLankaDateString(past3Mo));
-      query = query.gte('intake_at', startOf3Months);
+      startBound = getSriLankaDayStartISO(getSriLankaMonthsAgoDateString(3, now));
+      query = query.gte('intake_at', startBound);
     } else if (datePreset === 'custom') {
       if (customStartDate) {
+        startBound = customStartDate;
         query = query.gte('intake_at', customStartDate);
       }
       if (customEndDate) {
+        endBound = customEndDate;
         query = query.lte('intake_at', customEndDate);
       }
     }
@@ -363,7 +389,7 @@ export const vehicleService = {
     const { data: dbVehicles, error: vErr } = await query.order('intake_at', { ascending: false });
     if (vErr) {
       console.warn('[vehicleService] Historical single-trip fetch fallback:', vErr.message);
-      return this._fallbackParallelFetch(undefined, branchId);
+      return this._fallbackParallelFetch(undefined, branchId, { startIso: startBound, endIso: endBound });
     }
 
     if (!dbVehicles || dbVehicles.length === 0) return [];
@@ -650,9 +676,15 @@ export const vehicleService = {
           stage_logs: [initialStageLog],
         };
       } else if (rpcErr) {
+        if (!isRpcMissingError(rpcErr)) {
+          throw rpcErr;
+        }
         console.warn('[vehicleService] RPC intake_vehicle fallback:', rpcErr.message);
       }
-    } catch (rpcEx) {
+    } catch (rpcEx: any) {
+      if (!isRpcMissingError(rpcEx)) {
+        throw rpcEx;
+      }
       console.warn('[vehicleService] RPC intake_vehicle error, using fallback:', rpcEx);
     }
 
@@ -812,22 +844,48 @@ export const vehicleService = {
       if (existingTask) {
         // Only fire PATCH if is_required actually changed!
         if (!existingTask.is_completed && existingTask.is_required !== isRequired) {
-          taskUpdates.push(
-            client
-              .from('vehicle_tasks')
-              .update({ is_required: isRequired })
-              .eq('id', existingTask.id)
-          );
+          if (existingTask.id.startsWith('task-')) {
+            taskUpdates.push(
+              client
+                .from('vehicle_tasks')
+                .update({ is_required: isRequired })
+                .eq('vehicle_id', vehicleId)
+                .eq('task_type', taskDef.type)
+            );
+          } else {
+            taskUpdates.push(
+              client
+                .from('vehicle_tasks')
+                .update({ is_required: isRequired })
+                .eq('id', existingTask.id)
+            );
+          }
         }
       } else if (isRequired) {
         taskUpdates.push(
-          client.from('vehicle_tasks').insert({
-            vehicle_id: vehicleId,
-            task_name: taskDef.name,
-            task_type: taskDef.type,
-            is_required: true,
-            is_completed: false,
-          })
+          (async () => {
+            const { data: dbExisting, error: lookupErr } = await client
+              .from('vehicle_tasks')
+              .select('id, is_completed')
+              .eq('vehicle_id', vehicleId)
+              .eq('task_type', taskDef.type)
+              .maybeSingle();
+            if (lookupErr) return { error: lookupErr };
+            if (dbExisting?.id) {
+              if (dbExisting.is_completed) return { error: null };
+              return client
+                .from('vehicle_tasks')
+                .update({ is_required: true })
+                .eq('id', dbExisting.id);
+            }
+            return client.from('vehicle_tasks').insert({
+              vehicle_id: vehicleId,
+              task_name: taskDef.name,
+              task_type: taskDef.type,
+              is_required: true,
+              is_completed: false,
+            });
+          })()
         );
       }
     }
@@ -867,14 +925,37 @@ export const vehicleService = {
     if (!client || !isSupabaseConnected) return;
     const now = new Date().toISOString();
 
+    const { data: existingRow, error: fetchErr } = await client
+      .from('vehicles')
+      .select('is_finished, is_paused, pause_reason')
+      .eq('id', vehicleId)
+      .single();
+    if (fetchErr) throw fetchErr;
+    if (existingRow?.is_finished) {
+      const err = new Error('Vehicle job is already finished') as Error & { status?: number; isNonRetryable?: boolean };
+      err.status = 409;
+      err.isNonRetryable = true;
+      throw err;
+    }
+
+    const updateFields: Record<string, unknown> = {
+      has_additional_repairs: isRepairs,
+      updated_at: now,
+    };
+
+    if (isRepairs) {
+      updateFields.status = 'on_hold';
+      updateFields.pause_reason = existingRow?.is_paused
+        ? (existingRow.pause_reason || reason)
+        : reason;
+    } else if (!existingRow?.is_paused) {
+      updateFields.status = 'active';
+      updateFields.pause_reason = null;
+    }
+
     const { error } = await client
       .from('vehicles')
-      .update({
-        has_additional_repairs: isRepairs,
-        status: isRepairs ? 'on_hold' : 'active',
-        pause_reason: isRepairs ? reason : null,
-        updated_at: now,
-      })
+      .update(updateFields)
       .eq('id', vehicleId);
     if (error) throw error;
   },
@@ -887,54 +968,87 @@ export const vehicleService = {
     taskId: string,
     isCompleted: boolean,
     completedBy?: string,
-    fallback?: { vehicleId: string; taskType: TaskType }
+    fallback?: { vehicleId: string; taskType: TaskType },
+    occurredAt?: string
   ): Promise<void> {
     const client = supabase;
     if (!client || !isSupabaseConnected) return;
 
+    const effectiveTime = occurredAt || new Date().toISOString();
+    const effectiveActor = completedBy?.trim() || 'Technician';
+
     let resolvedTaskId = taskId;
     if (taskId.startsWith('task-') && fallback) {
-      const { data: dbTask } = await client
+      const { data: dbTask, error: lookupErr } = await client
         .from('vehicle_tasks')
         .select('id')
         .eq('vehicle_id', fallback.vehicleId)
         .eq('task_type', fallback.taskType)
         .maybeSingle();
 
+      if (lookupErr) throw lookupErr;
       if (dbTask?.id) {
         resolvedTaskId = dbTask.id;
       }
     }
 
     if (!resolvedTaskId.startsWith('task-')) {
-      const { error } = await client.rpc('toggle_task_completion', {
+      const { data: rpcRes, error } = await client.rpc('toggle_task_completion', {
         p_task_id: resolvedTaskId,
         p_is_completed: isCompleted,
+        p_completed_by: isCompleted ? effectiveActor : null,
+        p_occurred_at: effectiveTime,
       });
 
-      if (error) {
-        console.warn('[vehicleService] RPC toggle_task_completion fallback:', error.message);
-        const { error: directErr } = await client
-          .from('vehicle_tasks')
-          .update({
-            is_completed: isCompleted,
-            completed_at: isCompleted ? new Date().toISOString() : null,
-            completed_by: isCompleted ? (completedBy || 'Technician') : null,
-          })
-          .eq('id', resolvedTaskId);
-        if (directErr) throw directErr;
+      if (!error) {
+        assertRpcSuccess(rpcRes, 'Task completion update failed');
+        return;
       }
+
+      if (!isRpcMissingError(error)) {
+        throw error;
+      }
+
+      console.warn('[vehicleService] RPC toggle_task_completion fallback:', error.message);
+      const { error: directErr } = await client
+        .from('vehicle_tasks')
+        .update({
+          is_completed: isCompleted,
+          completed_at: isCompleted ? effectiveTime : null,
+          completed_by: isCompleted ? effectiveActor : null,
+        })
+        .eq('id', resolvedTaskId);
+      if (directErr) throw directErr;
     } else if (fallback) {
       const { error: directErr } = await client
         .from('vehicle_tasks')
         .update({
           is_completed: isCompleted,
-          completed_at: isCompleted ? new Date().toISOString() : null,
-          completed_by: isCompleted ? (completedBy || 'Technician') : null,
+          completed_at: isCompleted ? effectiveTime : null,
+          completed_by: isCompleted ? effectiveActor : null,
         })
         .eq('vehicle_id', fallback.vehicleId)
         .eq('task_type', fallback.taskType);
       if (directErr) throw directErr;
+    } else {
+      throw new Error('Cannot toggle unsynced task without vehicle metadata');
+    }
+
+    // Fallback stage_logs work_completed_at alignment
+    if (fallback?.vehicleId && fallback?.taskType) {
+      const zoneForTask =
+        fallback.taskType === 'general_service'
+          ? 'workshop'
+          : fallback.taskType === 'wheel_alignment'
+          ? 'alignment'
+          : 'hoist';
+      const { error: logErr } = await client
+        .from('stage_logs')
+        .update({ work_completed_at: isCompleted ? effectiveTime : null })
+        .eq('vehicle_id', fallback.vehicleId)
+        .eq('to_zone', zoneForTask)
+        .is('exited_at', null);
+      if (logErr) console.warn('[vehicleService] stage_logs work_completed_at fallback warning:', logErr.message);
     }
   },
 
@@ -957,12 +1071,21 @@ export const vehicleService = {
     const client = supabase;
     if (!client || !isSupabaseConnected) return;
 
-    const { error } = await client.rpc('transfer_vehicle_zone', {
+    const { data: rpcRes, error } = await client.rpc('transfer_vehicle_zone', {
       p_vehicle_id: vehicleId,
       p_to_zone: targetZone,
       p_moved_by: movedBy || 'Staff',
       p_occurred_at: now || null,
     });
+
+    if (!error) {
+      assertRpcSuccess(rpcRes, 'Vehicle transfer failed');
+      return;
+    }
+
+    if (!isRpcMissingError(error)) {
+      throw error;
+    }
 
     if (error) {
       console.warn('[vehicleService] RPC transfer_vehicle_zone fallback:', error.message);
@@ -1087,29 +1210,30 @@ export const vehicleService = {
     const client = supabase;
     if (!client || !isSupabaseConnected) return;
 
-    try {
-      const { data: rpcRes, error: rpcErr } = await client.rpc('start_stage_work', {
-        p_vehicle_id: vehicleId,
-        p_tech_name: startedBy || null,
-        p_occurred_at: now || null,
-      });
+    const { data: rpcRes, error: rpcErr } = await client.rpc('start_stage_work', {
+      p_vehicle_id: vehicleId,
+      p_tech_name: startedBy || null,
+      p_occurred_at: now || null,
+    });
 
-      if (!rpcErr && rpcRes && rpcRes.success) {
-        return;
-      }
-      if (rpcErr) {
-        console.warn('[vehicleService] RPC start_stage_work fallback:', rpcErr.message);
-      }
-    } catch (rpcEx) {
-      console.warn('[vehicleService] RPC start_stage_work error, using fallback:', rpcEx);
+    if (!rpcErr) {
+      assertRpcSuccess(rpcRes, 'Start stage work failed');
+      return;
     }
 
-    // Direct table update fallback
+    if (!isRpcMissingError(rpcErr)) {
+      throw rpcErr;
+    }
+
+    console.warn('[vehicleService] RPC start_stage_work fallback:', rpcErr.message);
+
+    // Direct table update fallback (only when RPC is absent)
     if (startedBy) {
-      await client
+      const { error: vErr } = await client
         .from('vehicles')
         .update({ assigned_tech: startedBy })
         .eq('id', vehicleId);
+      if (vErr) throw vErr;
     }
 
     const computedIdle = enteredAt
@@ -1117,27 +1241,30 @@ export const vehicleService = {
       : 0;
 
     if (activeLogId && !activeLogId.startsWith('log-')) {
-      await client
+      const { error: lErr } = await client
         .from('stage_logs')
         .update({ work_started_at: now, idle_seconds: computedIdle })
         .eq('id', activeLogId);
+      if (lErr) throw lErr;
     } else {
-      const { data: dbLogs } = await client
+      const { data: dbLogs, error: selErr } = await client
         .from('stage_logs')
         .select('*')
         .eq('vehicle_id', vehicleId)
         .is('exited_at', null)
         .order('entered_at', { ascending: false })
         .limit(1);
+      if (selErr) throw selErr;
 
       if (dbLogs && dbLogs.length > 0) {
         const dbActiveLog = dbLogs[0];
         const entered = new Date(dbActiveLog.entered_at).getTime();
         const idle = Math.max(0, Math.floor((new Date(now).getTime() - entered) / 1000));
-        await client
+        const { error: updErr } = await client
           .from('stage_logs')
           .update({ work_started_at: now, idle_seconds: idle })
           .eq('id', dbActiveLog.id);
+        if (updErr) throw updErr;
       }
     }
   },
@@ -1157,11 +1284,20 @@ export const vehicleService = {
     const client = supabase;
     if (!client || !isSupabaseConnected) return;
 
-    const { error } = await client.rpc('finish_vehicle_job', {
+    const { data: rpcRes, error } = await client.rpc('finish_vehicle_job', {
       p_vehicle_id: vehicleId,
       p_advisor_name: advisorName,
       p_occurred_at: now || null,
     });
+
+    if (!error) {
+      assertRpcSuccess(rpcRes, 'Finish vehicle job failed');
+      return;
+    }
+
+    if (!isRpcMissingError(error)) {
+      throw error;
+    }
 
     if (error) {
       console.warn('[vehicleService] RPC finish_vehicle_job fallback:', error.message);

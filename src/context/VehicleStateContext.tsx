@@ -58,9 +58,9 @@ const loadCachedVehicles = (branchId?: string): Vehicle[] => {
 };
 
 export const VehicleStateProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const { activeBranchId, user } = useAuth();
+  const { activeBranchId, user, userProfile } = useAuth();
   const activeUserId = user?.id as string | undefined;
-  const [currentRole, setCurrentRole] = useState<UserRole>('service_executive');
+  const [currentRole, setCurrentRole] = useState<UserRole>('viewer');
   const [activeTab, setActiveTab] = useState<NavigationTab>('overview');
 
   const currentRoleRef = useRef<UserRole>(currentRole);
@@ -264,25 +264,29 @@ export const VehicleStateProvider: React.FC<{ children: ReactNode }> = ({ childr
             if (v.id !== updated.id) return v;
             return {
               ...v,
-              vehicle_no: updated.vehicle_no as string,
-              current_zone: targetZone,
-              technician_name: (updated.technician_name as string | null) ?? v.technician_name,
-              assigned_tech: (updated.assigned_tech as string) || v.assigned_tech,
-              assigned_advisor: (updated.assigned_advisor as string | null) ?? v.assigned_advisor,
-              vehicle_type: (updated.vehicle_type as any) ?? v.vehicle_type,
-              remarks: (updated.remarks as string) ?? v.remarks,
-              is_booking: (updated.is_booking as boolean) ?? v.is_booking,
-              has_additional_repairs: (updated.has_additional_repairs as boolean) ?? v.has_additional_repairs,
-              completed_at: updated.completed_at as string | null,
-              is_finished: updated.is_finished as boolean,
-              status: (updated.status as 'active' | 'finished' | 'incomplete') || v.status,
-              is_urgent: (updated.is_urgent as boolean) ?? v.is_urgent,
-              urgent_note: (updated.urgent_note as string) ?? v.urgent_note,
-              is_paused: (updated.is_paused as boolean) ?? v.is_paused,
-              paused_at: (updated.paused_at as string | null) ?? v.paused_at,
-              paused_seconds: (updated.paused_seconds as number) ?? v.paused_seconds,
-              pause_reason: (updated.pause_reason as string | null) ?? v.pause_reason,
-              effective_completed_at: (updated.effective_completed_at as string | null) ?? v.effective_completed_at,
+              vehicle_no: 'vehicle_no' in updated ? (updated.vehicle_no as string) : v.vehicle_no,
+              branch_id: 'branch_id' in updated ? (updated.branch_id as string | undefined) : v.branch_id,
+              current_zone: ('current_zone' in updated ? (updated.current_zone as BayZone) : v.current_zone),
+              technician_name: 'technician_name' in updated ? (updated.technician_name as string | null) : v.technician_name,
+              assigned_tech: 'assigned_tech' in updated ? ((updated.assigned_tech as string) || 'Unassigned') : v.assigned_tech,
+              assigned_advisor: 'assigned_advisor' in updated ? (updated.assigned_advisor as string | null) : v.assigned_advisor,
+              vehicle_type: 'vehicle_type' in updated ? (updated.vehicle_type as any) : v.vehicle_type,
+              remarks: 'remarks' in updated ? ((updated.remarks as string) ?? '') : v.remarks,
+              is_booking: 'is_booking' in updated ? Boolean(updated.is_booking) : v.is_booking,
+              has_additional_repairs: 'has_additional_repairs' in updated ? Boolean(updated.has_additional_repairs) : v.has_additional_repairs,
+              completed_at: 'completed_at' in updated ? (updated.completed_at as string | null) : v.completed_at,
+              is_finished: 'is_finished' in updated ? Boolean(updated.is_finished) : v.is_finished,
+              status: 'status' in updated ? ((updated.status as 'active' | 'finished' | 'incomplete' | 'on_hold') || v.status) : v.status,
+              is_urgent: 'is_urgent' in updated ? Boolean(updated.is_urgent) : v.is_urgent,
+              urgent_note: 'urgent_note' in updated ? (updated.urgent_note as string | null) : v.urgent_note,
+              is_paused: 'is_paused' in updated ? Boolean(updated.is_paused) : v.is_paused,
+              paused_at: 'paused_at' in updated ? (updated.paused_at as string | null) : v.paused_at,
+              paused_seconds: 'paused_seconds' in updated ? (Number(updated.paused_seconds) || 0) : v.paused_seconds,
+              pause_reason: 'pause_reason' in updated ? (updated.pause_reason as string | null) : v.pause_reason,
+              effective_completed_at: 'effective_completed_at' in updated ? (updated.effective_completed_at as string | null) : v.effective_completed_at,
+              gross_tat_seconds: 'gross_tat_seconds' in updated ? (Number(updated.gross_tat_seconds) || 0) : v.gross_tat_seconds,
+              net_tat_seconds: 'net_tat_seconds' in updated ? (Number(updated.net_tat_seconds) || 0) : v.net_tat_seconds,
+              total_break_seconds: 'total_break_seconds' in updated ? (Number(updated.total_break_seconds) || 0) : v.total_break_seconds,
             };
           })
         );
@@ -372,9 +376,16 @@ export const VehicleStateProvider: React.FC<{ children: ReactNode }> = ({ childr
               return {
                 ...l,
                 work_started_at: logData.work_started_at !== undefined ? logData.work_started_at : l.work_started_at,
+                work_completed_at: logData.work_completed_at !== undefined ? logData.work_completed_at : l.work_completed_at,
                 idle_seconds: typeof logData.idle_seconds === 'number' ? logData.idle_seconds : l.idle_seconds,
+                active_seconds: typeof logData.active_seconds === 'number' ? logData.active_seconds : l.active_seconds,
+                break_seconds: typeof logData.break_seconds === 'number' ? logData.break_seconds : l.break_seconds,
                 exited_at: logData.exited_at !== undefined ? logData.exited_at : l.exited_at,
                 duration_seconds: typeof logData.duration_seconds === 'number' ? logData.duration_seconds : l.duration_seconds,
+                is_paused: logData.is_paused !== undefined ? Boolean(logData.is_paused) : l.is_paused,
+                paused_at: logData.paused_at !== undefined ? logData.paused_at : l.paused_at,
+                paused_seconds: typeof logData.paused_seconds === 'number' ? logData.paused_seconds : l.paused_seconds,
+                is_dispatched: logData.is_dispatched !== undefined ? Boolean(logData.is_dispatched) : l.is_dispatched,
                 to_zone: logData.to_zone || l.to_zone,
                 from_zone: logData.from_zone !== undefined ? logData.from_zone : l.from_zone,
               };
@@ -457,6 +468,29 @@ export const VehicleStateProvider: React.FC<{ children: ReactNode }> = ({ childr
       }
     };
   }, [fetchSupabaseData, activeBranchId]);
+
+  // Keep branch-scoped offline cache synchronized with optimistic/outbox mutations
+  useEffect(() => {
+    if (!isLoading && activeBranchId && activeBranchRef.current === activeBranchId) {
+      try {
+        safeStorage.setItem(getVehicleCacheKey(activeBranchId), JSON.stringify(vehicles));
+      } catch { /* ignore storage quota errors */ }
+    }
+  }, [vehicles, activeBranchId, isLoading]);
+
+  // Reconcile stale overnight vehicles on cold morning start when Super Admin opens app
+  useEffect(() => {
+    if (isSupabaseConnected && userProfile?.role === 'super_admin' && activeBranchId) {
+      vehicleService
+        .reconcileDailyVehicles(activeBranchId)
+        .then(res => {
+          if (res.completedCount > 0 || res.deletedCount > 0) {
+            fetchSupabaseData(false);
+          }
+        })
+        .catch(() => { /* ignore cold-start reconciliation errors */ });
+    }
+  }, [userProfile?.role, activeBranchId, fetchSupabaseData]);
 
   const stateValue = useMemo<VehicleStateContextType>(
     () => ({

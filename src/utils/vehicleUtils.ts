@@ -211,19 +211,98 @@ export interface VehicleModalTimers {
   activeStageDurationRaw: string;
 }
 
+export interface ActiveStageMetrics {
+  state: 'finished' | 'inspection' | 'waiting' | 'idle' | 'queue_out' | 'active' | 'none';
+  seconds: number;
+  isPaused: boolean;
+  isActiveBreak: boolean;
+}
+
+/**
+ * Resolves current active bay timer state cleanly across Pass 1/Pass 2 rework and pause holds.
+ * Prefers per-visit stage_logs.work_completed_at and rejects stale task completions predating entry.
+ */
+export const resolveActiveStageMetrics = (
+  vehicle: Vehicle,
+  now: Date = new Date()
+): ActiveStageMetrics => {
+  if (vehicle.is_finished) {
+    return { state: 'finished', seconds: 0, isPaused: false, isActiveBreak: false };
+  }
+  if (vehicle.current_zone === 'inspection') {
+    return { state: 'inspection', seconds: 0, isPaused: false, isActiveBreak: false };
+  }
+
+  const lastLog = vehicle.stage_logs[vehicle.stage_logs.length - 1];
+  const isPaused = Boolean(vehicle.is_paused || lastLog?.is_paused);
+  const pausedAtIso = vehicle.paused_at || lastLog?.paused_at || null;
+  const pausedAtMs = pausedAtIso ? new Date(pausedAtIso).getTime() : Number.NaN;
+  const evalMs =
+    isPaused && !Number.isNaN(pausedAtMs) ? Math.min(now.getTime(), pausedAtMs) : now.getTime();
+  const effectiveNow = new Date(evalMs);
+  const isActiveBreak = !isPaused && Boolean(getCurrentActiveBreak(effectiveNow));
+
+  if (vehicle.current_zone === 'waiting') {
+    const enterMs = lastLog?.entered_at
+      ? new Date(lastLog.entered_at).getTime()
+      : new Date(vehicle.intake_at).getTime();
+    const waitSec = Number.isNaN(enterMs) ? 0 : Math.max(0, Math.floor((evalMs - enterMs) / 1000));
+    return { state: 'waiting', seconds: waitSec, isPaused, isActiveBreak };
+  }
+
+  if (!lastLog || lastLog.exited_at) {
+    return { state: 'none', seconds: 0, isPaused, isActiveBreak };
+  }
+
+  const enterMs = new Date(lastLog.entered_at).getTime();
+  if (!lastLog.work_started_at) {
+    const idleSec = Number.isNaN(enterMs) ? 0 : Math.max(0, Math.floor((evalMs - enterMs) / 1000));
+    return { state: 'idle', seconds: idleSec, isPaused, isActiveBreak };
+  }
+
+  const workStartMs = new Date(lastLog.work_started_at).getTime();
+  const bayTaskType = getTaskTypeForBay(vehicle.current_zone);
+  const currentTask =
+    vehicle.tasks.find(t => t.task_type === bayTaskType && t.is_required) ||
+    vehicle.tasks.find(t => t.task_type === bayTaskType);
+  const candidateCompletedIso =
+    lastLog.work_completed_at ||
+    (currentTask && currentTask.is_completed ? currentTask.completed_at : null);
+  const completedMs = candidateCompletedIso ? new Date(candidateCompletedIso).getTime() : Number.NaN;
+
+  const isCompletedInThisVisit =
+    !Number.isNaN(completedMs) &&
+    (Number.isNaN(enterMs) || completedMs >= enterMs) &&
+    (Number.isNaN(workStartMs) || completedMs >= workStartMs);
+
+  if (isCompletedInThisVisit) {
+    const queueOutSec = Math.max(0, Math.floor((evalMs - completedMs) / 1000));
+    return { state: 'queue_out', seconds: queueOutSec, isPaused, isActiveBreak };
+  }
+
+  const activeSec = Number.isNaN(workStartMs)
+    ? 0
+    : Math.max(0, Math.floor((evalMs - workStartMs) / 1000));
+  return { state: 'active', seconds: activeSec, isPaused, isActiveBreak };
+};
+
 /**
  * Computes modal overview timers: Net Labor TAT, Gross Intake TAT, and Active Bay Stage Duration.
  * Pure business calculation decoupled from UI component state.
  */
 export const computeVehicleModalTimers = (vehicle: Vehicle): VehicleModalTimers => {
   const now = new Date();
-  const effectiveEnd = getVehicleEffectiveEndDate(vehicle);
+  const effectiveEnd =
+    !vehicle.is_finished && vehicle.is_paused && vehicle.paused_at
+      ? new Date(Math.min(now.getTime(), new Date(vehicle.paused_at).getTime()))
+      : getVehicleEffectiveEndDate(vehicle);
 
   // Net & Gross Elapsed Time since Intake (authoritatively uses server-frozen metrics if completed)
+  const pausedSeconds = Math.max(0, Number(vehicle.paused_seconds) || 0);
   const frozenNet = Number(vehicle.net_tat_seconds);
   const netSec: number = vehicle.is_finished && !Number.isNaN(frozenNet) && frozenNet > 0
     ? frozenNet
-    : getNetWorkingSeconds(vehicle.intake_at, effectiveEnd);
+    : Math.max(0, getNetWorkingSeconds(vehicle.intake_at, effectiveEnd) - pausedSeconds);
 
   const intakeMs = new Date(vehicle.intake_at).getTime();
   const frozenGross = Number(vehicle.gross_tat_seconds);
@@ -233,44 +312,29 @@ export const computeVehicleModalTimers = (vehicle: Vehicle): VehicleModalTimers 
 
   let stageDuration = '0m 00s';
   let stageDurationRaw = '0m 00s';
-  const lastLog = vehicle.stage_logs[vehicle.stage_logs.length - 1];
+  const stage = resolveActiveStageMetrics(vehicle, now);
 
-  if (vehicle.is_finished) {
+  if (stage.state === 'finished') {
     stageDuration = 'COMPLETED';
-    stageDurationRaw = '0m 00s';
-  } else if (vehicle.current_zone === 'inspection') {
+  } else if (stage.state === 'inspection') {
     stageDuration = 'READY';
-    stageDurationRaw = '0m 00s';
-  } else if (lastLog && !lastLog.exited_at) {
-    const bayTaskType = getTaskTypeForBay(vehicle.current_zone);
-    const currentTask =
-      vehicle.tasks.find(t => t.task_type === bayTaskType && t.is_required) ||
-      vehicle.tasks.find(t => t.task_type === bayTaskType);
-
-    if (!lastLog.work_started_at) {
-      const enterMs = new Date(lastLog.entered_at).getTime();
-      const idleSec = Number.isNaN(enterMs) ? 0 : Math.max(0, Math.floor((now.getTime() - enterMs) / 1000));
-      const formatted = formatDurationString(idleSec, true);
-      stageDuration = `IDLE · ${formatted}`;
-      stageDurationRaw = formatted;
-    } else if (currentTask && currentTask.is_completed && currentTask.completed_at) {
-      const completedMs = new Date(currentTask.completed_at).getTime();
-      const postIdleSec = Number.isNaN(completedMs) ? 0 : Math.max(0, Math.floor((now.getTime() - completedMs) / 1000));
-      const formatted = formatDurationString(postIdleSec, true);
-      stageDuration = `IDLE · ${formatted}`;
-      stageDurationRaw = formatted;
+  } else if (stage.state !== 'none') {
+    const timeStr = formatDurationString(stage.seconds, true);
+    if (stage.isPaused) {
+      stageDuration = `⏸ HOLD · ${timeStr}`;
+      stageDurationRaw = `⏸ ${timeStr}`;
+    } else if (stage.state === 'idle' || stage.state === 'queue_out') {
+      stageDuration = `IDLE · ${timeStr}`;
+      stageDurationRaw = timeStr;
+    } else if (stage.state === 'waiting') {
+      stageDuration = `WAITING · ${timeStr}`;
+      stageDurationRaw = timeStr;
+    } else if (stage.isActiveBreak) {
+      stageDuration = `⏸ ${timeStr}`;
+      stageDurationRaw = `⏸ ${timeStr}`;
     } else {
-      const workStartMs = new Date(lastLog.work_started_at).getTime();
-      const activeSec = Number.isNaN(workStartMs) ? 0 : Math.max(0, Math.floor((now.getTime() - workStartMs) / 1000));
-      const timeStr = formatDurationString(activeSec, true);
-      const activeBreak = getCurrentActiveBreak(now);
-      if (activeBreak) {
-        stageDuration = `⏸ ${timeStr}`;
-        stageDurationRaw = `⏸ ${timeStr}`;
-      } else {
-        stageDuration = timeStr;
-        stageDurationRaw = timeStr;
-      }
+      stageDuration = timeStr;
+      stageDurationRaw = timeStr;
     }
   }
 
@@ -324,7 +388,8 @@ export const getStageTiming = (
   exitedAt?: string | null,
   recordedIdleSeconds?: number,
   recordedDurationSeconds?: number,
-  workCompletedAt?: string | null
+  workCompletedAt?: string | null,
+  pauseOptions?: { pausedSeconds?: number; isPaused?: boolean; pausedAt?: string | null }
 ): StageTimingResult => {
   if (!enteredAt) {
     return {
@@ -342,16 +407,22 @@ export const getStageTiming = (
 
   const enteredMs = new Date(enteredAt).getTime();
   const isClosed = Boolean(exitedAt);
-  const endMs = isClosed && exitedAt ? new Date(exitedAt).getTime() : Date.now();
+  const pausedAtMs = pauseOptions?.pausedAt ? new Date(pauseOptions.pausedAt).getTime() : Number.NaN;
+  const endMs = isClosed && exitedAt
+    ? new Date(exitedAt).getTime()
+    : pauseOptions?.isPaused && !Number.isNaN(pausedAtMs)
+    ? Math.max(enteredMs, Math.min(Date.now(), pausedAtMs))
+    : Date.now();
   const rawTotalSec = recordedDurationSeconds && recordedDurationSeconds > 0
     ? recordedDurationSeconds
     : Math.max(0, Math.floor((endMs - enteredMs) / 1000));
 
   const { breakSeconds } = getBreakOverlap(new Date(enteredAt), new Date(endMs));
-  // Deduct breaks from operational stage duration
-  const totalSec = Math.max(0, rawTotalSec - breakSeconds);
+  const pausedSec = Math.max(0, Math.floor(Number(pauseOptions?.pausedSeconds) || 0));
+  // Deduct breaks and paused hold durations from operational stage duration
+  const totalSec = Math.max(0, rawTotalSec - breakSeconds - pausedSec);
 
-  // Case 1: Work hasn't started yet -> 100% Queue In (Pre-Idle, excluding breaks)
+  // Case 1: Work hasn't started yet -> 100% Queue In (Pre-Idle, excluding breaks/pauses)
   if (!workStartedAt) {
     return {
       isIdle: true,
@@ -368,7 +439,8 @@ export const getStageTiming = (
 
   // Work has started
   const workStartedMs = new Date(workStartedAt).getTime();
-  const queueInSec = Math.max(0, Math.floor((workStartedMs - enteredMs) / 1000));
+  const { breakSeconds: queueInBreakSec } = getBreakOverlap(new Date(enteredMs), new Date(workStartedMs));
+  const queueInSec = Math.max(0, Math.floor((workStartedMs - enteredMs) / 1000) - queueInBreakSec);
 
   // Case 2: Work has completed during this stage (Task marked Done within this work window)
   const completedMs = workCompletedAt ? new Date(workCompletedAt).getTime() : Number.NaN;
@@ -383,7 +455,8 @@ export const getStageTiming = (
     const rawActiveSec = Math.max(0, Math.floor((validCompletedMs - workStartedMs) / 1000));
     const { breakSeconds: activeBreakSec } = getBreakOverlap(new Date(workStartedMs), new Date(validCompletedMs));
     const activeSec = Math.max(0, rawActiveSec - activeBreakSec);
-    const queueOutSec = Math.max(0, Math.floor((endMs - validCompletedMs) / 1000));
+    const { breakSeconds: queueOutBreakSec } = getBreakOverlap(new Date(validCompletedMs), new Date(endMs));
+    const queueOutSec = Math.max(0, Math.floor((endMs - validCompletedMs) / 1000) - queueOutBreakSec);
     const totalIdleSec = queueInSec + queueOutSec;
 
     return {
@@ -436,7 +509,8 @@ export const getStageDurationBreakdown = (
   exitedAt?: string | null,
   workStartedAt?: string | null,
   recordedIdleSeconds?: number,
-  workCompletedAt?: string | null
+  workCompletedAt?: string | null,
+  pauseOptions?: { pausedSeconds?: number; isPaused?: boolean; pausedAt?: string | null }
 ): StageBreakdownResult => {
   if (!enteredAt) {
     return {
@@ -456,9 +530,16 @@ export const getStageDurationBreakdown = (
     };
   }
 
-  const timing = getStageTiming(enteredAt, workStartedAt, exitedAt, recordedIdleSeconds, undefined, workCompletedAt);
+  const pausedSec = Math.max(0, Math.floor(Number(pauseOptions?.pausedSeconds) || 0));
+  const isPaused = Boolean(pauseOptions?.isPaused);
+  const timing = getStageTiming(enteredAt, workStartedAt, exitedAt, recordedIdleSeconds, undefined, workCompletedAt, pauseOptions);
   const start = new Date(enteredAt);
-  const end = exitedAt ? new Date(exitedAt) : new Date();
+  const pausedAtMs = pauseOptions?.pausedAt ? new Date(pauseOptions.pausedAt).getTime() : Number.NaN;
+  const end = exitedAt
+    ? new Date(exitedAt)
+    : isPaused && !Number.isNaN(pausedAtMs)
+    ? new Date(Math.max(start.getTime(), Math.min(Date.now(), pausedAtMs)))
+    : new Date();
 
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start) {
     return {
@@ -470,8 +551,8 @@ export const getStageDurationBreakdown = (
       activeSec: timing.activeSeconds,
       queueOutSec: timing.queueOutSeconds,
       isIdle: timing.isIdle,
-      pausedSec: 0,
-      isPaused: false,
+      pausedSec,
+      isPaused,
       netStr: '0m',
       grossStr: '0m',
       breakNote: timing.isIdle ? '⏳ Waiting to start (Queue In)' : null,
@@ -480,7 +561,7 @@ export const getStageDurationBreakdown = (
 
   const grossSec = Math.floor((end.getTime() - start.getTime()) / 1000);
   const { breakSeconds, breakNames } = getBreakOverlap(start, end);
-  const netSec = Math.max(0, grossSec - breakSeconds);
+  const netSec = Math.max(0, grossSec - breakSeconds - pausedSec);
 
   let queueNote: string | null = null;
   if (timing.isIdle) {
@@ -510,8 +591,8 @@ export const getStageDurationBreakdown = (
     activeSec: timing.activeSeconds,
     queueOutSec: timing.queueOutSeconds,
     isIdle: timing.isIdle,
-    pausedSec: 0,
-    isPaused: false,
+    pausedSec,
+    isPaused,
     netStr: formatDurationString(netSec, true),
     grossStr: formatDurationString(grossSec, false),
     breakNote,
@@ -521,67 +602,37 @@ export const getStageDurationBreakdown = (
 
 /**
  * Computes live formatted timer strings for vehicles across bays.
- * Standardizes:
- * - Advisor inspection: always 'READY' (no timer countdown)
- * - Idle state: 'IDLE · Xm Ys'
- * - Active state: 'Xm Ys' (or paused break: '⏸ Xm Ys (Break Name)')
  */
-export const computeVehicleTimersMap = (vehicleList: Vehicle[]): Record<string, string> => {
+export const computeVehicleTimersMap = (vehicleList: Vehicle[], now: Date = new Date()): Record<string, string> => {
   const updated: Record<string, string> = {};
-  const now = new Date();
-  const activeBreak = getCurrentActiveBreak(now);
 
   vehicleList.forEach((v) => {
-    if (v.is_finished) {
+    const stage = resolveActiveStageMetrics(v, now);
+    if (stage.state === 'finished') {
       updated[v.id] = 'COMPLETED';
       return;
     }
-
-    // Advisor inspection zone is the final handover staging area - zero labor, no countdown
-    if (v.current_zone === 'inspection') {
+    if (stage.state === 'inspection') {
       updated[v.id] = 'READY';
       return;
     }
-
-    // Waiting zone is the buffer staging area - pure queue duration timer
-    if (v.current_zone === 'waiting') {
-      const lastLog = v.stage_logs[v.stage_logs.length - 1];
-      const enterMs = lastLog?.entered_at ? new Date(lastLog.entered_at).getTime() : new Date(v.intake_at).getTime();
-      const waitSec = Number.isNaN(enterMs) ? 0 : Math.max(0, Math.floor((now.getTime() - enterMs) / 1000));
-      updated[v.id] = `WAITING · ${formatDurationString(waitSec, true)}`;
+    if (stage.state === 'waiting') {
+      const timeStr = formatDurationString(stage.seconds, true);
+      updated[v.id] = stage.isPaused ? `⏸ HOLD · ${timeStr}` : `WAITING · ${timeStr}`;
+      return;
+    }
+    if (stage.state === 'none') {
+      updated[v.id] = '0m 00s';
       return;
     }
 
-    const lastLog = v.stage_logs[v.stage_logs.length - 1];
-
-    if (lastLog && !lastLog.exited_at) {
-      if (!lastLog.work_started_at) {
-        // IDLE state: waiting for technician to start work
-        const enterMs = new Date(lastLog.entered_at).getTime();
-        const idleSec = Number.isNaN(enterMs) ? 0 : Math.max(0, Math.floor((now.getTime() - enterMs) / 1000));
-        updated[v.id] = formatDurationString(idleSec, true);
-      } else {
-        // ACTIVE state: technician work in progress
-        const workStartMs = new Date(lastLog.work_started_at).getTime();
-        const activeSec = Number.isNaN(workStartMs) ? 0 : Math.max(0, Math.floor((now.getTime() - workStartMs) / 1000));
-        const timeStr = formatDurationString(activeSec, true);
-
-        // Check if task for current bay is already marked completed (Queue Out state)
-        const bayTaskType = getTaskTypeForBay(v.current_zone);
-        const currentTask = v.tasks.find(t => t.task_type === bayTaskType && t.is_required) || v.tasks.find(t => t.task_type === bayTaskType);
-
-        if (currentTask && currentTask.is_completed && currentTask.completed_at) {
-          const completedMs = new Date(currentTask.completed_at).getTime();
-          const queueOutSec = Number.isNaN(completedMs) ? 0 : Math.max(0, Math.floor((now.getTime() - completedMs) / 1000));
-          updated[v.id] = formatDurationString(queueOutSec, true);
-        } else if (activeBreak) {
-          updated[v.id] = `⏸ ${timeStr}`;
-        } else {
-          updated[v.id] = timeStr;
-        }
-      }
+    const timeStr = formatDurationString(stage.seconds, true);
+    if (stage.isPaused) {
+      updated[v.id] = `⏸ HOLD · ${timeStr}`;
+    } else if (stage.state === 'active' && stage.isActiveBreak) {
+      updated[v.id] = `⏸ ${timeStr}`;
     } else {
-      updated[v.id] = '0m 00s';
+      updated[v.id] = timeStr;
     }
   });
 

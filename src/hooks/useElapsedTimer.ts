@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { getNetWorkingSeconds, getCurrentActiveBreak } from "../utils/workshopHoursUtils";
-import { formatDurationString, computeVehicleModalTimers, VehicleModalTimers } from "../utils/vehicleUtils";
+import { formatDurationString, computeVehicleModalTimers, resolveActiveStageMetrics, VehicleModalTimers } from "../utils/vehicleUtils";
 import { Vehicle } from "../types/vehicle";
 
 export const formatDurationSec = (seconds: number): string => {
@@ -82,43 +82,16 @@ export const useElapsedTimer = (startDateStr?: string | null): string => {
 export const useVehicleTimer = (vehicle?: import('../types/vehicle').Vehicle | null): string => {
   const computeCurrent = useCallback((now: Date = new Date()): string => {
     if (!vehicle) return '0m 00s';
-    if (vehicle.is_finished) return 'COMPLETED';
-    if (vehicle.current_zone === 'inspection') return 'READY';
+    const stage = resolveActiveStageMetrics(vehicle, now);
+    if (stage.state === 'finished') return 'COMPLETED';
+    if (stage.state === 'inspection') return 'READY';
+    if (stage.state === 'none') return '0m 00s';
 
-    const lastLog = vehicle.stage_logs[vehicle.stage_logs.length - 1];
-    if (!lastLog || lastLog.exited_at) return '0m 00s';
-
-    const activeBreak = getCurrentActiveBreak(now);
-
-    if (!lastLog.work_started_at) {
-      // IDLE state
-      const enterMs = new Date(lastLog.entered_at).getTime();
-      const idleSec = Number.isNaN(enterMs) ? 0 : Math.max(0, Math.floor((now.getTime() - enterMs) / 1000));
-      return formatDurationSec(idleSec);
+    const timeStr = formatDurationSec(stage.seconds);
+    if (stage.isPaused) {
+      return `⏸ HOLD · ${timeStr}`;
     }
-
-    // Work started
-    const bayTaskType = vehicle.current_zone === 'workshop'
-      ? 'general_service'
-      : vehicle.current_zone === 'hoist'
-      ? 'hoist_service'
-      : 'wheel_alignment';
-
-    const currentTask =
-      vehicle.tasks.find(t => t.task_type === bayTaskType && t.is_required) ||
-      vehicle.tasks.find(t => t.task_type === bayTaskType);
-
-    if (currentTask && currentTask.is_completed && currentTask.completed_at) {
-      const completedMs = new Date(currentTask.completed_at).getTime();
-      const queueOutSec = Number.isNaN(completedMs) ? 0 : Math.max(0, Math.floor((now.getTime() - completedMs) / 1000));
-      return formatDurationSec(queueOutSec);
-    }
-
-    const workStartMs = new Date(lastLog.work_started_at).getTime();
-    const activeSec = Number.isNaN(workStartMs) ? 0 : Math.max(0, Math.floor((now.getTime() - workStartMs) / 1000));
-    const timeStr = formatDurationSec(activeSec);
-
-    if (activeBreak) {
+    if (stage.state === 'active' && stage.isActiveBreak) {
       return `⏸ ${timeStr}`;
     }
     return timeStr;

@@ -71,27 +71,31 @@ export const WaitingAreaStationView: React.FC = React.memo(() => {
     targetZone: BayZone,
     targetZoneName: string
   ) => {
-    if (!canTransferVehicle) return;
+    const isAllowed = targetZone === 'completed' ? canFinishJob : canTransferVehicle;
+    if (!isAllowed) return;
     setPendingTransfer({ vehicleId, vehicleNo, targetZone, targetZoneName });
-  }, [canTransferVehicle]);
+  }, [canTransferVehicle, canFinishJob]);
 
   const handleConfirmTransfer = useCallback(async () => {
     if (!pendingTransfer || isDispatching) return;
     setIsDispatching(true);
+    let succeeded = false;
     try {
       if (pendingTransfer.targetZone === 'completed') {
-        await finishVehicleJobSheet(pendingTransfer.vehicleId, displayName || 'Supervisor');
+        succeeded = await finishVehicleJobSheet(pendingTransfer.vehicleId, displayName || 'Service Advisor');
       } else {
-        await transferVehicleZone(
+        succeeded = await transferVehicleZone(
           pendingTransfer.vehicleId,
           pendingTransfer.targetZone,
           pendingTransfer.targetZoneName,
           displayName || 'Waiting Area'
         );
       }
+      if (succeeded) {
+        setPendingTransfer(null);
+      }
     } finally {
       setIsDispatching(false);
-      setPendingTransfer(null);
     }
   }, [pendingTransfer, isDispatching, finishVehicleJobSheet, transferVehicleZone, displayName]);
 

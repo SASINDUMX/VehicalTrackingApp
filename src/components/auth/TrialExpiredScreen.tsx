@@ -26,6 +26,7 @@ export const TrialExpiredScreen: React.FC = () => {
 
   const formattedExpiry = trialInfo.expiresAt
     ? new Date(trialInfo.expiresAt).toLocaleDateString('en-GB', {
+        timeZone: 'Asia/Colombo',
         day: '2-digit',
         month: 'short',
         year: 'numeric',

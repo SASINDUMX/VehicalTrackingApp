@@ -58,7 +58,7 @@ export interface VehicleDispatchContextType {
       has_additional_repairs?: boolean;
     }
   ) => Promise<boolean>;
-  toggleTaskCompletion: (vehicleId: string, taskId: string, completedBy?: string) => Promise<void>;
+  toggleTaskCompletion: (vehicleId: string, taskId: string, completedBy?: string) => Promise<boolean>;
   transferVehicleZone: (
     vehicleId: string,
     targetZone: BayZone,
@@ -117,9 +117,12 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
   } = internal;
 
   // Drain Outbox scoped strictly to active authenticated user + branch
-  const drainOutbox = useCallback(async () => {
+  const drainOutbox = useCallback(async (respectBackoff: boolean = false) => {
     if (!activeUserId) return { successCount: 0, failureCount: 0 };
-    const res = await outboxService.drainQueue({ branchId: activeBranchId, userId: activeUserId });
+    const res = await outboxService.drainQueue(
+      { branchId: activeBranchId, userId: activeUserId },
+      { respectBackoff }
+    );
     if (res.successCount > 0) {
       debouncedRefetch();
     }
@@ -142,14 +145,14 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
   // Auto-drain when connection is restored, tab becomes visible/focused, or via retry interval
   useEffect(() => {
     const scope = { branchId: activeBranchId, userId: activeUserId };
-    const triggerDrainIfPending = () => {
+    const triggerDrainIfPending = (respectBackoff: boolean = false) => {
       if (activeUserId && outboxService.getPendingCount(scope) > 0) {
-        drainOutbox();
+        drainOutbox(respectBackoff);
       }
     };
 
     // 1. Initial check on mount
-    triggerDrainIfPending();
+    triggerDrainIfPending(false);
 
     // 2. Subscribe to queue changes: set up periodic retry interval if items are pending
     let retryTimer: any = null;
@@ -157,8 +160,8 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
       const pendingCount = activeUserId ? outboxService.getPendingCount(scope) : 0;
       if (pendingCount > 0 && !retryTimer) {
         retryTimer = setInterval(() => {
-          triggerDrainIfPending();
-        }, 12000); // Check and retry every 12 seconds while items are pending
+          triggerDrainIfPending(true);
+        }, 12000); // Respect exponential backoff on background timer ticks
       } else if (pendingCount === 0 && retryTimer) {
         clearInterval(retryTimer);
         retryTimer = null;
@@ -171,13 +174,13 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
 
     // 3. Web lifecycle listeners for connection recovery and focus/visibility return
     if (typeof window !== 'undefined') {
-      const handleOnline = () => triggerDrainIfPending();
+      const handleOnline = () => triggerDrainIfPending(false);
       const handleVisibilityChange = () => {
         if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-          triggerDrainIfPending();
+          triggerDrainIfPending(true);
         }
       };
-      const handleFocus = () => triggerDrainIfPending();
+      const handleFocus = () => triggerDrainIfPending(true);
 
       window.addEventListener('online', handleOnline);
       window.addEventListener('focus', handleFocus);
@@ -389,11 +392,19 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
       setVehicles(prev =>
         prev.map(v => {
           if (v.id !== vehicleId) return v;
+          const nextStatus = isRepairs
+            ? 'on_hold'
+            : v.is_paused
+            ? 'on_hold'
+            : 'active';
+          const nextReason = isRepairs
+            ? (v.is_paused ? (v.pause_reason || reason) : reason)
+            : (v.is_paused ? v.pause_reason : null);
           return {
             ...v,
             has_additional_repairs: isRepairs,
-            status: isRepairs ? 'on_hold' : 'active',
-            pause_reason: isRepairs ? reason : null,
+            status: nextStatus,
+            pause_reason: nextReason,
           };
         })
       );
@@ -545,31 +556,53 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
 
   // 5. TOGGLE TASK COMPLETION
   const toggleTaskCompletion = useCallback(
-    async (vehicleId: string, taskId: string, completedBy?: string) => {
+    async (vehicleId: string, taskId: string, completedBy?: string): Promise<boolean> => {
       try { hapticService.triggerSuccessHaptic(); } catch { /* ignore */ }
       const currentList = vehiclesRef.current;
       const targetVehicle = currentList.find(v => v.id === vehicleId);
       const targetTask = targetVehicle?.tasks.find(t => t.id === taskId);
-      if (!targetTask) return;
+      if (!targetTask) return false;
 
+      const now = new Date().toISOString();
       const nextCompleted = !targetTask.is_completed;
       const prevVehicles = currentList;
+      const targetZoneForTask = APP_TERMINOLOGY.tasks[targetTask.task_type]?.stationId;
 
       setVehicles(prev =>
         prev.map(v => {
           if (v.id !== vehicleId) return v;
+          const updatedTasks = v.tasks.map(t =>
+            t.id === taskId
+              ? {
+                  ...t,
+                  is_completed: nextCompleted,
+                  completed_at: nextCompleted ? now : null,
+                  completed_by: nextCompleted ? (completedBy || 'Technician') : null,
+                }
+              : t
+          );
+          const allRequiredDoneForZone = updatedTasks
+            .filter(t => t.task_type === targetTask.task_type && t.is_required)
+            .every(t => t.is_completed);
+
+          const updatedLogs = targetZoneForTask
+            ? v.stage_logs.map(l =>
+                !l.exited_at && l.to_zone === targetZoneForTask
+                  ? {
+                      ...l,
+                      work_completed_at:
+                        nextCompleted && allRequiredDoneForZone
+                          ? now
+                          : (!nextCompleted ? null : l.work_completed_at),
+                    }
+                  : l
+              )
+            : v.stage_logs;
+
           return {
             ...v,
-            tasks: v.tasks.map(t =>
-              t.id === taskId
-                ? {
-                    ...t,
-                    is_completed: nextCompleted,
-                    completed_at: nextCompleted ? new Date().toISOString() : null,
-                    completed_by: nextCompleted ? (completedBy || 'Technician') : null,
-                  }
-                : t
-            ),
+            tasks: updatedTasks,
+            stage_logs: updatedLogs,
           };
         })
       );
@@ -579,8 +612,10 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
           taskId,
           nextCompleted,
           completedBy,
-          targetTask ? { vehicleId, taskType: targetTask.task_type } : undefined
+          { vehicleId, taskType: targetTask.task_type },
+          now
         );
+        return true;
       } catch (err) {
         if (isNetworkOrOfflineError(err)) {
           console.warn('[VehicleDispatchContext] Offline: Enqueued toggleTask to outbox');
@@ -590,18 +625,20 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
               taskId,
               nextCompleted,
               completedBy,
+              occurredAt: now,
               fallback: { vehicleId, taskType: targetTask.task_type },
             },
             activeBranchId,
             activeUserId
           );
-          return;
+          return true;
         }
         console.error('[VehicleDispatchContext] toggleTask error:', err);
         if (isMountedRef.current) {
           setVehicles(prevVehicles);
           showError('Task Update Failed', 'Could not update task status.');
         }
+        return false;
       }
     },
     [activeBranchId, activeUserId, setVehicles, isMountedRef, vehiclesRef, showError]
@@ -697,7 +734,10 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
 
       try {
         if (currentBayTask && targetZone !== 'waiting') {
-          await toggleTaskCompletion(vehicleId, currentBayTask.id, mover);
+          const taskOk = await toggleTaskCompletion(vehicleId, currentBayTask.id, mover);
+          if (!taskOk) {
+            return false;
+          }
         }
 
         const enterMs = lastLog?.entered_at ? new Date(lastLog.entered_at).getTime() : new Date(now).getTime();
@@ -790,10 +830,10 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
               (l, idx) => idx !== sourceIdx && l.to_zone === targetZone && !l.exited_at
             );
 
-            if (!hasActiveTargetLog) {
-              const nextVisitNumber =
-                updatedLogs.filter(l => l.to_zone === targetZone).length + 1;
+            const nextVisitNumber =
+              updatedLogs.filter(l => l.to_zone === targetZone).length + 1;
 
+            if (!hasActiveTargetLog) {
               updatedLogs.push({
                 id: `log-${Date.now()}`,
                 vehicle_id: vehicleId,
@@ -808,14 +848,30 @@ export const VehicleDispatchProvider: React.FC<{ children: ReactNode }> = ({ chi
               });
             }
 
+            // Mirror v24 Pass 2+ rework task reset when re-entering a working bay
+            const targetBayTaskType = (['workshop', 'hoist', 'alignment'] as BayZone[]).includes(targetZone)
+              ? (Object.keys(APP_TERMINOLOGY.tasks) as TaskType[]).find(
+                  tt => APP_TERMINOLOGY.tasks[tt].stationId === targetZone
+                )
+              : undefined;
+            const nextTasks =
+              nextVisitNumber > 1 && targetBayTaskType
+                ? v.tasks.map(t =>
+                    t.task_type === targetBayTaskType
+                      ? { ...t, is_completed: false, completed_at: null, completed_by: null }
+                      : t
+                  )
+                : v.tasks;
+
             return {
               ...v,
               current_zone: targetZone,
               effective_completed_at: targetZone === 'inspection' ? now : null,
               is_finished: targetZone === 'completed',
+              tasks: nextTasks,
               stage_logs: updatedLogs,
-              is_paused: false,
-              paused_at: null,
+              is_paused: targetZone === 'completed' ? false : v.is_paused,
+              paused_at: targetZone === 'completed' ? null : v.paused_at,
             };
           })
         );

@@ -183,7 +183,8 @@ export const computeVehicleTimelineStages = (
       vehicle.tasks.find(t => t.task_type === bayTaskType && t.is_required) ||
       vehicle.tasks.find(t => t.task_type === bayTaskType);
     const isTaskActuallyDone = Boolean(currentTask?.is_completed);
-    const rawCompletedAt = isTaskActuallyDone ? currentTask?.completed_at : null;
+    // Prefer per-visit stage_logs.work_completed_at so Pass 1 stays completed if Pass 2 rework resets tasks
+    const rawCompletedAt = log.work_completed_at || (isTaskActuallyDone ? currentTask?.completed_at : null);
 
     const isExited = Boolean(log.exited_at);
     const enterTimeMs = new Date(log.entered_at).getTime();
@@ -218,7 +219,12 @@ export const computeVehicleTimelineStages = (
       log.exited_at,
       log.work_started_at,
       log.idle_seconds,
-      workCompletedAt
+      workCompletedAt,
+      {
+        pausedSeconds: log.paused_seconds,
+        isPaused: log.is_paused,
+        pausedAt: log.paused_at,
+      }
     );
 
     const breakNotes: string[] = [];

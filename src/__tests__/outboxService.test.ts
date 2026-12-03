@@ -107,4 +107,38 @@ describe('outboxService', () => {
     );
     expect(finishJobMock).toHaveBeenCalledWith('v1', 'Advisor 1', finishItem.createdAt, null, null, null);
   });
+
+  it('appends coalesced TOGGLE_TASK to tail to preserve causality after TRANSFER_ZONE', () => {
+    outboxService.enqueue('TOGGLE_TASK', { taskId: 't1', nextCompleted: true }, 'sec5', 'user-a');
+    outboxService.enqueue('TRANSFER_ZONE', { vehicleId: 'v1', toZone: 'alignment', movedBy: 'Tech' }, 'sec5', 'user-a');
+    outboxService.enqueue('TOGGLE_TASK', { taskId: 't1', nextCompleted: false }, 'sec5', 'user-a');
+
+    const queue = outboxService.getQueue();
+    expect(queue.map(m => m.type)).toEqual(['TRANSFER_ZONE', 'TOGGLE_TASK']);
+    expect(queue[1].payload.nextCompleted).toBe(false);
+  });
+
+  it('respects exponential backoff when respectBackoff=true and forwards occurredAt on TOGGLE_TASK', async () => {
+    const toggleItem = outboxService.enqueue(
+      'TOGGLE_TASK',
+      { taskId: 't1', nextCompleted: true, completedBy: 'Foreman 1' },
+      'sec5',
+      'user-a'
+    );
+
+    toggleTaskMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const first = await outboxService.drainQueue({ branchId: 'sec5', userId: 'user-a' });
+    expect(first).toEqual({ successCount: 0, failureCount: 1 });
+
+    // Background poll with respectBackoff=true skips immediately until backoff expires
+    const skipped = await outboxService.drainQueue({ branchId: 'sec5', userId: 'user-a' }, { respectBackoff: true });
+    expect(skipped).toEqual({ successCount: 0, failureCount: 0 });
+    expect(toggleTaskMock).toHaveBeenCalledTimes(1);
+
+    // Explicit reconnect (respectBackoff=false) drains immediately and passes occurredAt
+    toggleTaskMock.mockResolvedValueOnce(undefined);
+    const synced = await outboxService.drainQueue({ branchId: 'sec5', userId: 'user-a' });
+    expect(synced).toEqual({ successCount: 1, failureCount: 0 });
+    expect(toggleTaskMock).toHaveBeenLastCalledWith('t1', true, 'Foreman 1', undefined, toggleItem.createdAt);
+  });
 });
